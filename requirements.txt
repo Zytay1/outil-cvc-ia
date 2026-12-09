@@ -2,3 +2,8 @@ streamlit
 google-genai
 pandas
 matplotlib
+streamlit
+google-genai
+pandas
+matplotlib
+pypdf
