@@ -7,3 +7,9 @@ google-genai
 pandas
 matplotlib
 pypdf
+streamlit
+google-genai
+pandas
+matplotlib
+pypdf
+fpdf2
