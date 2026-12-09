@@ -13,7 +13,7 @@ client = genai.Client(api_key=api_key) if api_key else None
 if not client:
     st.warning("⚠️ Ajoutez `GEMINI_API_KEY` dans les Secrets de Streamlit pour activer l'IA.")
 
-menu = st.sidebar.radio("Navigation", ["💧 Bouclage ECS", "🔊 Étude Acoustique", "🤖 Assistant IA CVC"])
+menu = st.sidebar.radio("Navigation", list(("💧 Bouclage ECS", "🔊 Étude Acoustique", "🤖 Assistant IA CVC")))
 
 if menu == "💧 Bouclage ECS":
     st.header("💧 Dimensionnement de Bouclage ECS (NF DTU 60.11)")
@@ -29,7 +29,7 @@ if menu == "💧 Bouclage ECS":
         diam_aller = st.number_input("Diamètre int. Aller (mm)", 10.0, 150.0, 26.0, 1.0)
         long_retour = st.number_input("Longueur Retour calorifugé (m)", 1.0, 500.0, 45.0, 1.0)
         diam_retour = st.number_input("Diamètre int. Retour (mm)", 10.0, 150.0, 16.0, 1.0)
-        classe_isol = st.selectbox("Isolation (NF DTU 45.2)", ["Classe 2", "Classe 3", "Classe 4"])
+        classe_isol = st.selectbox("Isolation (NF DTU 45.2)", list(("Classe 2", "Classe 3", "Classe 4")))
 
     vol_antenne = math.pi * ((diam_int_antenne / 1000) / 2)**2 * long_antenne * 1000
     coeff_k = {"Classe 2": 0.25, "Classe 3": 0.20, "Classe 4": 0.15}[classe_isol]
@@ -59,25 +59,34 @@ if menu == "💧 Bouclage ECS":
         st.success("✅ Vitesse retour conforme (0,20 à 0,50 m/s).")
 elif menu == "🔊 Étude Acoustique":
     st.header("🔊 Étude Acoustique Aéraulique (NRA / NF S 31-080)")
-    octaves = ["63 Hz", "125 Hz", "250 Hz", "500 Hz", "1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz"]
-    pond_a = [-26.2, -16.1, -8.6, -3.2, 0.0, 1.2, 1.0, -1.1]
-    nr_curves = {25:, 30:, 35:}
+    octaves = list(("63 Hz", "125 Hz", "250 Hz", "500 Hz", "1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz"))
+    pond_a = list((-26.2, -16.1, -8.6, -3.2, 0.0, 1.2, 1.0, -1.1))
+    nr_curves = {
+        25: list((55, 44, 35, 29, 25, 22, 20, 18)),
+        30: list((59, 48, 40, 34, 30, 27, 25, 23)),
+        35: list((63, 52, 45, 39, 35, 32, 30, 28))
+    }
 
-    col1, col2 = st.columns([1, 2])
+    col1, col2 = st.columns(list((1, 2)))
     with col1:
-        type_local = st.selectbox("Local", ["Logement (30 dB(A) / NR 25)", "Bureau Standard (38 dB(A) / NR 35)", "Bureau Performant (33 dB(A) / NR 30)"])
+        type_local = st.selectbox("Local", list(("Logement (30 dB(A) / NR 25)", "Bureau Standard (38 dB(A) / NR 35)", "Bureau Performant (33 dB(A) / NR 30)")))
         nr_cible = 25 if "NR 25" in type_local else (30 if "NR 30" in type_local else 35)
         db_max = 30 if "30 dB" in type_local else (33 if "33 dB" in type_local else 38)
         vol_local = st.number_input("Volume local (m³)", 10.0, 2000.0, 60.0)
         tr_local = st.number_input("Temps réverbération Tr (s)", 0.2, 3.0, 0.6, 0.1)
         dist_bouche = st.number_input("Distance bouche (m)", 0.5, 15.0, 2.0, 0.5)
     with col2:
-        df_init = pd.DataFrame({"Bande": octaves, "Lw Source (dB)":, "Atténuation (dB)":, "Grille (dB)": [25, 28, 30, 28, 25, 20, 15, 10]})
+        df_init = pd.DataFrame({
+            "Bande": octaves,
+            "Lw Source (dB)": list((65, 68, 70, 68, 65, 60, 55, 50)),
+            "Atténuation (dB)": list((5, 8, 12, 15, 18, 20, 20, 18)),
+            "Grille (dB)": list((25, 28, 30, 28, 25, 20, 15, 10))
+        })
         df_edit = st.data_editor(df_init, hide_index=True, use_container_width=True)
 
     aire_abs = (0.16 * vol_local) / tr_local
     conv_lw_lp = 10 * math.log10((2 / (4 * math.pi * (dist_bouche**2))) + (4 / aire_abs))
-    lp_local, lp_dba, manque = [], [], []
+    lp_local, lp_dba, manque = list(), list(), list()
     nr_ref = nr_curves[nr_cible]
 
     for i in range(8):
@@ -107,7 +116,7 @@ elif menu == "🔊 Étude Acoustique":
 
 elif menu == "🤖 Assistant IA CVC":
     st.header("🤖 Assistant IA CVC (CCTP & Note de Calcul)")
-    tache = st.selectbox("Tâche", ["Extraire les contraintes d'un CCTP", "Rédiger une note de calcul justificative", "Proposer des solutions acoustiques/hydrauliques"])
+    tache = st.selectbox("Tâche", list(("Extraire les contraintes d'un CCTP", "Rédiger une note de calcul justificative", "Proposer des solutions acoustiques/hydrauliques")))
     txt = st.text_area("Collez votre texte ou résultats ici :", height=180)
     if st.button("🚀 Lancer l'IA", type="primary"):
         if not client:
