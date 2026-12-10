@@ -192,7 +192,7 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
     pipes_str = json.dumps(pipes_js)
     b_open = "<" + "script>"
     b_close = "</" + "script>"
-        js_body = f"""
+    js_body = f"""
     const pipes = {pipes_str}; const baseHmt = {hmt_base_sans_acc}; const qTotLh = {q_tot_lh};
     const svgEl = document.getElementById("synoptique-svg"); const infoBar = document.getElementById("info-bar"); const pompeLbl = document.getElementById("pompe-label"); let dragged = null;
     function getMousePos(evt) {{ const CTM = svgEl.getScreenCTM(); return {{ x: (evt.clientX - CTM.e) / CTM.a, y: (evt.clientY - CTM.f) / CTM.d }}; }}
