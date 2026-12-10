@@ -330,9 +330,10 @@ for x in lignes_calc:
     dp_cible_v = max(hmt_branches_max - x["dp_res"], x["dp_min_v"])
     x["kv_req"] = x["q_m3h"] / math.sqrt(dp_cible_v * 0.0981)
     x["ouv"] = min(100.0, round((x["kv_req"] / x["kvs"]) * 100, 0))
-
-html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc)
-components.html(html_interactif, height=620)
+sig_refresh = f"<!-- v_{len(acc_places)}_{sum(a['qte'] for a in acc_places)}_{len(lignes_calc)} -->"
+html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc) + sig_refresh
+h_dyn = 560 if len(lignes_calc) <= 3 else (490 if len(lignes_calc) == 4 else 430)
+components.html(html_interactif, height=h_dyn)
 
 cols_ui = st.columns(len(st.session_state.boucles))
 a_supprimer = None
@@ -391,10 +392,9 @@ for i, col_box in enumerate(cols_ui):
 if a_supprimer is not None:
     st.session_state.boucles.pop(a_supprimer)
     st.rerun()
-
 st.error(f"🎯 **Boucle la plus défavorisée :** **{lignes_calc[idx_defav]['nom']}**  |  **Pompe ECS :** Débit = **{q_tot_lh:.1f} L/h** ({q_tot_m3h:.2f} m³/h) — HMT de base = **{hmt_base_sans_acc:.2f} mCE**")
 
-with st.expander("➕ Ajouter / Supprimer des accessoires sur le synoptique ou dans le catalogue", expanded=False):
+with st.expander("➕ Ajouter / Supprimer des accessoires sur le synoptique ou dans le catalogue", expanded=True):
     c_add1, c_add2 = st.columns(2)
     with c_add1:
         st.markdown("**Poser un accessoire sur le schéma (puis glisse-le à la souris)**")
@@ -408,7 +408,8 @@ with st.expander("➕ Ajouter / Supprimer des accessoires sur le synoptique ou d
             sym_sel = st.selectbox("Symbole", list(("Clapet A.R.", "Compteur", "Vanne équil.", "Vanne isol.")), key="man_acc_sym")
         qte_sel = st.number_input("Quantité", 1, 20, 1, 1, key="qte_acc_new")
         if st.button("Ajouter sur le schéma", type="primary"):
-            st.session_state.accessoires_reseau.append({"nom": nom_sel, "kvs": kvs_sel, "symbole": sym_sel, "pos": "Collecteur Général Retour", "pct": 45, "qte": qte_sel})
+            pct_auto = min(90, 20 + len(st.session_state.accessoires_reseau) * 14)
+            st.session_state.accessoires_reseau.append({"nom": nom_sel, "kvs": kvs_sel, "symbole": sym_sel, "pos": "Collecteur Général Retour", "pct": pct_auto, "qte": qte_sel})
             st.rerun()
 
         st.markdown("**Accessoires actuellement sur le schéma :**")
