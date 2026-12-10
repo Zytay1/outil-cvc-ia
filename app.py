@@ -485,7 +485,7 @@ with tab_col:
                         st.session_state.boucles[i]["da_manuel"] = n_da
                         st.rerun()
 
-                                new_mdr = st.radio("Ø Retour", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.boucles[i].get("mode_dr", "Auto (DTU)") == "Auto (DTU)" else 1, horizontal=True, key=f"mdr_{i}")
+                    new_mdr = st.radio("Ø Retour", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.boucles[i].get("mode_dr", "Auto (DTU)") == "Auto (DTU)" else 1, horizontal=True, key=f"mdr_{i}")
                 if new_mdr != st.session_state.boucles[i].get("mode_dr", "Auto (DTU)"):
                     st.session_state.boucles[i]["mode_dr"] = new_mdr
                     st.rerun()
