@@ -137,7 +137,7 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
     x_last = x_first + (nb - 1) * step_x
     y_aller, y_retour = 285, 338
 
-    svg = []
+    svg = list()
     svg.append(f'<svg id="synoptique-svg" viewBox="0 0 {w_total} {h_total}" style="width:100%; height:auto; background:#ffffff; border:1px solid #d0d7de; border-radius:10px; font-family:Arial,sans-serif; user-select:none;">')
     svg.append('<style>.hover-elem { cursor: pointer; } .draggable-acc { cursor: grab; } .draggable-acc:active { cursor: grabbing; }</style>')
     svg.append('<defs><linearGradient id="ballonGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#b30000"/><stop offset="40%" stop-color="#ff2a2a"/><stop offset="100%" stop-color="#990000"/></linearGradient></defs>')
@@ -155,7 +155,7 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
     svg.append(f'<rect x="122" y="362" width="110" height="20" rx="3" fill="#fff8dc" stroke="#f2b705"/><text id="pompe-label" x="177" y="376" fill="#333" font-size="9.5" font-weight="bold" text-anchor="middle">{q_tot_lh:.0f} L/h | {hmt_base_sans_acc:.2f} mCE</text>')
 
     pipes_js = [{"nom": "Collecteur Général Aller", "type": "H", "y": y_aller, "x1": 145, "x2": max(x_last - 10, 220), "q": q_tot_lh / 1000.0}, {"nom": "Collecteur Général Retour", "type": "H", "y": y_retour, "x1": 205, "x2": max(x_last + 35, 260), "q": q_tot_lh / 1000.0}]
-    coords_colonnes = {}
+    coords_colonnes = dict()
     for i, b in enumerate(lignes_calc):
         xc, xr = x_first + i * step_x, x_first + i * step_x + 48
         coords_colonnes[b["nom"]] = (xc, xr)
@@ -175,7 +175,7 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
         svg.append(dessiner_symbole_svg(xr, 312, b["vanne_sym"], horizontal=False, tip_text=f'Organe équil.: {b["vanne"]} | Kv: {b["kv_req"]:.2f} ({b["ouv"]:.0f}%)'))
     for idx_a, acc in enumerate(acc_places):
         pct = acc["pct"] / 100.0
-        ax_p, ay_p, horiz = 240, y_retour, True
+        ax_p, ay_p, horiz = 220 + idx_a * 35, y_retour, True
         if acc["pos"] == "Collecteur Général Aller":
             ax_p, ay_p, horiz = 150 + pct * max(x_last - 165, 50), y_aller, True
         elif acc["pos"] == "Collecteur Général Retour":
@@ -186,20 +186,46 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
             ax_p, ay_p, horiz = coords_colonnes[acc["pos"].replace(" (Retour)", "")][1], 100 + pct * 185, False
         sym_html = dessiner_symbole_svg(0, 0, acc["symbole"], horizontal=horiz, tip_text=f'{acc["nom"]} | Kvs: {acc["kvs"]} | PdC: {acc["dp"]:.3f} mCE')
         svg.append(f'<g class="draggable-acc" data-idx="{idx_a}" data-kvs="{acc["kvs"]}" data-qte="{acc["qte"]}" data-nom="{acc["nom"]}" transform="translate({ax_p},{ay_p})">{sym_html}</g>')
-        svg.append('</svg>')
-        svg_str = "".join(svg)
-        pipes_str = json.dumps(pipes_js)
-    b_open = "<" + "script" + ">"
-    b_close = "</" + "script" + ">"
-    js_body = (
-        f'const pipes = {pipes_str}; const baseHmt = {hmt_base_sans_acc}; const qTotLh = {q_tot_lh};'
-        + 'const svgEl = document.getElementById("synoptique-svg"); const infoBar = document.getElementById("info-bar"); const pompeLbl = document.getElementById("pompe-label"); let dragged = null;'
-        + 'function getMousePos(evt) { const CTM = svgEl.getScreenCTM(); return { x: (evt.clientX - CTM.e) / CTM.a, y: (evt.clientY - CTM.f) / CTM.d }; }'
-        + 'function majCalculs() { let totAccDp = 0; document.querySelectorAll(".draggable-acc").forEach(el => { const tr = el.getAttribute("transform").match(/translate\\(([-0-9.]+),([-0-9.]+)\\)/); const x = parseFloat(tr[1]), y = parseFloat(tr[2]); let bestP = pipes[0], minD = 99999; pipes.forEach(p => { let d = p.type === "H" ? Math.abs(y - p.y) : Math.abs(x - p.x); if (d < minD) { minD = d; bestP = p; } }); const kvs = parseFloat(el.dataset.kvs), qte = parseInt(el.dataset.qte); const dp = (Math.pow(bestP.q / kvs, 2) / 0.0981) * qte; if (bestP.nom.startsWith("Collecteur")) totAccDp += dp; el.querySelector("title").textContent = el.dataset.nom + " | Sur: " + bestP.nom + " | PdC: " + dp.toFixed(3) + " mCE"; }); pompeLbl.textContent = Math.round(qTotLh) + " L/h | " + (baseHmt + totAccDp).toFixed(2) + " mCE"; }'
-        + 'svgEl.addEventListener("mousedown", e => { const g = e.target.closest(".draggable-acc"); if (g) dragged = g; });'
-        + 'window.addEventListener("mousemove", e => { if (!dragged) return; const pt = getMousePos(e); let bestP = pipes[0], minD = 99999, sx = pt.x, sy = pt.y; pipes.forEach(p => { if (p.type === "H") { const cx = Math.max(p.x1, Math.min(p.x2, pt.x)); const d = Math.hypot(pt.x - cx, pt.y - p.y); if (d < minD) { minD = d; bestP = p; sx = cx; sy = p.y; } } else { const cy = Math.max(p.y1, Math.min(p.y2, pt.y)); const d = Math.hypot(pt.x - p.x, pt.y - cy); if (d < minD) { minD = d; bestP = p; sx = p.x; sy = cy; } } }); dragged.setAttribute("transform", "translate(" + sx + "," + sy + ")"); infoBar.innerHTML = "📍 <b>" + dragged.dataset.nom + "</b> déplacé sur : <b>" + bestP.nom + "</b>"; majCalculs(); });'
-        + 'window.addEventListener("mouseup", () => { dragged = null; }); majCalculs();'
-    )
+
+    svg.append("</" + "svg>")
+    svg_str = "".join(svg)
+    pipes_str = json.dumps(pipes_js)
+    b_open = "<" + "script>"
+    b_close = "</" + "script>"
+    js_body = f"""
+    const pipes = {pipes_str}; const baseHmt = {hmt_base_sans_acc}; const qTotLh = {q_tot_lh};
+    const svgEl = document.getElementById("synoptique-svg"); const infoBar = document.getElementById("info-bar"); const pompeLbl = document.getElementById("pompe-label"); let dragged = null;
+    function getMousePos(evt) {{ const CTM = svgEl.getScreenCTM(); return {{ x: (evt.clientX - CTM.e) / CTM.a, y: (evt.clientY - CTM.f) / CTM.d }}; }}
+    function majCalculs() {{
+        let totAccDp = 0;
+        document.querySelectorAll(".draggable-acc").forEach(el => {{
+            const tr = el.getAttribute("transform").match(/translate\\(([-0-9.]+),([-0-9.]+)\\)/);
+            const x = parseFloat(tr[1]), y = parseFloat(tr[2]);
+            let bestP = pipes[0], minD = 99999;
+            pipes.forEach(p => {{ let d = p.type === "H" ? Math.abs(y - p.y) : Math.abs(x - p.x); if (d < minD) {{ minD = d; bestP = p; }} }});
+            const kvs = parseFloat(el.dataset.kvs), qte = parseInt(el.dataset.qte);
+            const dp = (Math.pow(bestP.q / kvs, 2) / 0.0981) * qte;
+            if (bestP.nom.startsWith("Collecteur")) totAccDp += dp;
+            el.querySelector("title").textContent = el.dataset.nom + " | Sur: " + bestP.nom + " | PdC: " + dp.toFixed(3) + " mCE";
+        }});
+        pompeLbl.textContent = Math.round(qTotLh) + " L/h | " + (baseHmt + totAccDp).toFixed(2) + " mCE";
+    }}
+    svgEl.addEventListener("mousedown", e => {{ const g = e.target.closest(".draggable-acc"); if (g) dragged = g; }});
+    window.addEventListener("mousemove", e => {{
+        if (!dragged) return;
+        const pt = getMousePos(e);
+        let bestP = pipes[0], minD = 99999, sx = pt.x, sy = pt.y;
+        pipes.forEach(p => {{
+            if (p.type === "H") {{ const cx = Math.max(p.x1, Math.min(p.x2, pt.x)); const d = Math.hypot(pt.x - cx, pt.y - p.y); if (d < minD) {{ minD = d; bestP = p; sx = cx; sy = p.y; }} }}
+            else {{ const cy = Math.max(p.y1, Math.min(p.y2, pt.y)); const d = Math.hypot(pt.x - p.x, pt.y - cy); if (d < minD) {{ minD = d; bestP = p; sx = p.x; sy = cy; }} }}
+        }});
+        dragged.setAttribute("transform", "translate(" + sx + "," + sy + ")");
+        infoBar.innerHTML = "📍 <b>" + dragged.dataset.nom + "</b> déplacé sur : <b>" + bestP.nom + "</b>";
+        majCalculs();
+    }});
+    window.addEventListener("mouseup", () => {{ dragged = null; }});
+    majCalculs();
+    """
     header = '<div id="info-bar" style="font-size:13px; color:#1f2328; margin-bottom:6px; padding:6px 10px; background:#f6f8fa; border-radius:6px; border:1px solid #d0d7de;">🖱️ <b>Glissez-déposez</b> les accessoires directement sur les tuyaux !</div>'
     return header + svg_str + b_open + js_body + b_close
 c1, c2, c3, c4, c5 = st.columns(list((1, 1, 1, 1.1, 1.4)))
