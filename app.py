@@ -162,9 +162,10 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
         pipes_js.append({"nom": f"{b['nom']} (Aller)", "type": "V", "x": xc, "y1": 85, "y2": y_aller - 10, "q": b["q_m3h"]})
         pipes_js.append({"nom": f"{b['nom']} (Retour)", "type": "V", "x": xr, "y1": 95, "y2": 290, "q": b["q_m3h"]})
         is_def = (i == idx_defav)
-        if is_def:
-            svg.append(f'<rect x="{xc - 74}" y="6" width="156" height="358" rx="8" fill="#fff0f0" stroke="#cc0000" stroke-width="1.5" stroke-dasharray="4,3"/><text x="{xc + 4}" y="20" fill="#cc0000" font-size="9.5" font-weight="bold" text-anchor="middle">★ PLUS DÉFAVORISÉE</text>')
-        svg.append(f'<rect x="{xc - 68}" y="25" width="144" height="44" rx="5" fill="white" stroke="{"#cc0000" if is_def else "#bbbbbb"}" stroke-width="1.2"/><text x="{xc + 4}" y="40" fill="#111" font-size="10.5" font-weight="bold" text-anchor="middle">{b["nom"][:14]} ({b["mat"]})</text><text x="{xc + 4}" y="53" fill="#b30000" font-size="9" font-weight="bold" text-anchor="middle">Aller: {b["da_lbl"].split("(")[0].strip()} ({b["q_prob_ls"]:.2f} L/s)</text><text x="{xc + 4}" y="65" fill="#444" font-size="9" text-anchor="middle">Bouc: {b["q_lh"]:.0f} L/h | Kv {b["kv_req"]:.2f}</text>')
+                if is_def:
+            svg.append(f'<rect x="{xc - 46}" y="8" width="100" height="14" rx="7" fill="#fdf2f2" stroke="#d9534f" stroke-width="0.8"/><text x="{xc + 4}" y="18" fill="#b91c1c" font-size="8" font-weight="bold" text-anchor="middle">★ Défavorisée</text>')
+        svg.append(f'<rect x="{xc - 68}" y="25" width="144" height="44" rx="5" fill="{"#fffafa" if is_def else "white"}" stroke="{"#d9534f" if is_def else "#bbbbbb"}" stroke-width="1.2"/><text x="{xc + 4}" y="40" fill="#111" font-size="10.5" font-weight="bold" text-anchor="middle">{b["nom"][:14]} ({b["mat"]})</text><text x="{xc + 4}" y="53" fill="#b30000" font-size="9" font-weight="bold" text-anchor="middle">Aller: {b["da_lbl"].split("(")[0].strip()} ({b["q_prob_ls"]:.2f} L/s)</text><text x="{xc + 4}" y="65" fill="#444" font-size="9" text-anchor="middle">Bouc: {b["q_lh"]:.0f} L/h | Kv {b["kv_req"]:.2f}</text>')
+
         svg.append(f'<g class="hover-elem"><title>Aller {b["nom"]} ({b["mat"]}) | {b["da_lbl"]} | {b["l_a"]} m</title><line x1="{xc}" y1="74" x2="{xc}" y2="{y_aller}" stroke="#e61919" stroke-width="5"/></g>')
         nb_vis = min(max(b["nb_app"], 1), 6)
         for k in range(nb_vis):
@@ -359,7 +360,7 @@ for x in lignes_calc:
     x["ouv"] = min(100.0, round((x["kv_req"] / x["kvs"]) * 100, 0))
 sig_refresh = f"<!-- v_{len(acc_places)}_{sum(a['qte'] for a in acc_places)}_{len(lignes_calc)} -->"
 html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc) + sig_refresh
-h_dyn = 560 if len(lignes_calc) <= 3 else (490 if len(lignes_calc) == 4 else 430)
+h_dyn = 720 if len(lignes_calc) <= 2 else (580 if len(lignes_calc) == 3 else (500 if len(lignes_calc) == 4 else 440))
 components.html(html_interactif, height=680)
 
 cols_ui = st.columns(len(st.session_state.boucles))
