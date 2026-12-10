@@ -118,7 +118,7 @@ def generer_svg_synoptique(lignes_calc, idx_defav, q_tot_lh, hmt_pompe):
 
     svg.append('</svg>')
     return "".join(svg)
-    menu = st.sidebar.radio("Modules CVC", list(("💧 Synoptique Bouclage ECS", "🔊 Étude Acoustique", "📄 Analyse PDF CCTP & IA")))
+menu = st.sidebar.radio("Modules CVC", list(("💧 Synoptique Bouclage ECS", "🔊 Étude Acoustique", "📄 Analyse PDF CCTP & IA")))
 
 if menu == "💧 Synoptique Bouclage ECS":
     st.header("💧 Synoptique Interactif de Bouclage ECS")
