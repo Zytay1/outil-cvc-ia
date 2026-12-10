@@ -485,35 +485,36 @@ with tab_col:
                         st.session_state.boucles[i]["da_manuel"] = n_da
                         st.rerun()
 
-                new_mdr = st.radio("Ø Retour", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.boucles[i].get("mode_dr", "Auto (DTU)") == "Auto (DTU)" else 1, horizontal=True, key=f"mdr_{i}")
+                                new_mdr = st.radio("Ø Retour", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.boucles[i].get("mode_dr", "Auto (DTU)") == "Auto (DTU)" else 1, horizontal=True, key=f"mdr_{i}")
                 if new_mdr != st.session_state.boucles[i].get("mode_dr", "Auto (DTU)"):
-                st.session_state.boucles[i]["mode_dr"] = new_mdr
-                st.rerun()
+                    st.session_state.boucles[i]["mode_dr"] = new_mdr
+                    st.rerun()
 
                 sc3, sc4 = st.columns(2)
                 n_lr = sc3.number_input("Long. Retour (m)", 1.0, 500.0, float(st.session_state.boucles[i]["l_r"]), 1.0, key=f"lr_{i}")
                 if n_lr != st.session_state.boucles[i]["l_r"]:
-                st.session_state.boucles[i]["l_r"] = n_lr
-                st.rerun()
+                    st.session_state.boucles[i]["l_r"] = n_lr
+                    st.rerun()
                 if new_mdr == "Auto (DTU)":
-                sc4.text_input("Ø Retour (DTU)", value=lignes_calc[i]["dr_lbl"], disabled=True, key=f"dr_ro_{i}")
+                    sc4.text_input("Ø Retour (DTU)", value=lignes_calc[i]["dr_lbl"], disabled=True, key=f"dr_ro_{i}")
                 else:
-                idx_dr = diams_dispo.index(st.session_state.boucles[i]["dr"]) if st.session_state.boucles[i]["dr"] in diams_dispo else 0
-                n_dr = sc4.selectbox("Ø Retour", diams_dispo, index=idx_dr, key=f"dr_{i}")
-                if n_dr != st.session_state.boucles[i]["dr"]:
-                st.session_state.boucles[i]["dr"] = n_dr
-                st.rerun()
+                    idx_dr = diams_dispo.index(st.session_state.boucles[i]["dr"]) if st.session_state.boucles[i]["dr"] in diams_dispo else 0
+                    n_dr = sc4.selectbox("Ø Retour", diams_dispo, index=idx_dr, key=f"dr_{i}")
+                    if n_dr != st.session_state.boucles[i]["dr"]:
+                        st.session_state.boucles[i]["dr"] = n_dr
+                        st.rerun()
 
                 idx_v = liste_acc.index(st.session_state.boucles[i]["vanne"]) if st.session_state.boucles[i]["vanne"] in liste_acc else 0
                 n_van = st.selectbox("Organe d'équilibrage", liste_acc, index=idx_v, key=f"van_{i}")
                 if n_van != st.session_state.boucles[i]["vanne"]:
-                st.session_state.boucles[i]["vanne"] = n_van
-                st.rerun()
+                    st.session_state.boucles[i]["vanne"] = n_van
+                    st.rerun()
 
                 calc = lignes_calc[i]
                 badge_v = "✅" if 0.20 <= calc["v_r"] <= 0.50 else "⚠️"
                 pdc_mmce = calc['dp_res'] * 1000.0
                 st.info(f"**Débit :** `{calc['q_lh']:.1f} L/h` | **PdC :** `{calc['dp_res']:.3f} mCE` ({pdc_mmce:.0f} mmCE)\n\n**Kv :** `{calc['kv_req']:.2f}` ({calc['ouv']:.0f}%) | {badge_v} `v_ret={calc['v_r']:.2f} m/s`")
+
 
     if a_supprimer is not None:
         st.session_state.boucles.pop(a_supprimer)
