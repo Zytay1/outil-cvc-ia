@@ -250,38 +250,56 @@ with c5:
         num = len(st.session_state.boucles) + 1
         st.session_state.boucles.append({"nom": f"Colonne {num}", "mat": "Cuivre", "l_a": 35.0, "mode_da": "Auto (DTU)", "da_manuel": "20x22 (Ø int 20 mm)", "dr": "14x16 (Ø int 14 mm)", "l_r": 35.0, "vanne": next(iter(st.session_state.cat_acc)), "appareils": {"Douche": 3, "Lavabo": 3}})
         st.rerun()
+ZONES_DTU_VITESSE = {
+    "Sous-sol / Vide sanitaire / Local tech. (2,0 m/s max)": 2.0,
+    "Gaine technique (1,5 m/s max)": 1.5,
+    "Faux-plafond / Apparent / Habitable (1,0 m/s max)": 1.0
+}
+
 with st.expander("📏 Dimensionnement des Collecteurs Généraux (Aller & Retour)", expanded=True):
     liste_mats = list(GAMMES_TUBES.keys())
-    cc1, cc2, cc3, cc4, cc5 = st.columns(list((1.2, 1, 1.5, 1, 1.5)))
-    st.session_state.collecteurs["mat"] = cc1.selectbox("Matériau Collecteurs", liste_mats, index=liste_mats.index(st.session_state.collecteurs["mat"]))
+    liste_zones = list(ZONES_DTU_VITESSE.keys())
+    zc1, zc2 = st.columns(list((2, 1)))
+    zone_actuelle = st.session_state.collecteurs.get("zone", liste_zones[0])
+    idx_z = liste_zones.index(zone_actuelle) if zone_actuelle in liste_zones else 0
+    st.session_state.collecteurs["zone"] = zc1.selectbox("Emplacement des Collecteurs (NF DTU 60.11)", liste_zones, index=idx_z)
+    v_max_col_dtu = ZONES_DTU_VITESSE[st.session_state.collecteurs["zone"]]
+    st.session_state.collecteurs["mat"] = zc2.selectbox("Matériau Collecteurs", liste_mats, index=liste_mats.index(st.session_state.collecteurs["mat"]))
+
     col_mat = st.session_state.collecteurs["mat"]
     diams_col_dispo = list(GAMMES_TUBES[col_mat]["diametres"].keys())
 
-    st.session_state.collecteurs["l_all"] = cc2.number_input("Long. Coll. Aller (m)", 1.0, 300.0, float(st.session_state.collecteurs["l_all"]), 1.0)
-    mode_col_a = cc3.radio("Ø Coll. Aller", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.collecteurs["mode_da"] == "Auto (DTU)" else 1, horizontal=True)
+    cc1, cc2, cc3, cc4 = st.columns(list((0.9, 1.5, 0.9, 1.5)))
+    st.session_state.collecteurs["l_all"] = cc1.number_input("Long. Coll. Aller (m)", 1.0, 300.0, float(st.session_state.collecteurs["l_all"]), 1.0)
+    mode_col_a = cc2.radio("Ø Coll. Aller", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.collecteurs["mode_da"] == "Auto (DTU)" else 1, horizontal=True)
     st.session_state.collecteurs["mode_da"] = mode_col_a
     if mode_col_a == "Manuel":
         idx_cda = diams_col_dispo.index(st.session_state.collecteurs["da_man"]) if st.session_state.collecteurs["da_man"] in diams_col_dispo else 0
-        st.session_state.collecteurs["da_man"] = cc3.selectbox("Tube Coll. Aller", diams_col_dispo, index=idx_cda, label_visibility="collapsed")
+        st.session_state.collecteurs["da_man"] = cc2.selectbox("Tube Coll. Aller", diams_col_dispo, index=idx_cda, label_visibility="collapsed")
 
-    st.session_state.collecteurs["l_ret"] = cc4.number_input("Long. Coll. Retour (m)", 1.0, 300.0, float(st.session_state.collecteurs["l_ret"]), 1.0)
-    idx_cdr = diams_col_dispo.index(st.session_state.collecteurs["dr_man"]) if st.session_state.collecteurs["dr_man"] in diams_col_dispo else 0
-    st.session_state.collecteurs["dr_man"] = cc5.selectbox("Ø Coll. Retour (Norme v ≤ 1 m/s)", diams_col_dispo, index=idx_cdr)
-
+    st.session_state.collecteurs["l_ret"] = cc3.number_input("Long. Coll. Retour (m)", 1.0, 300.0, float(st.session_state.collecteurs["l_ret"]), 1.0)
+    mode_col_r = cc4.radio("Ø Coll. Retour", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.collecteurs.get("mode_dr", "Auto (DTU)") == "Auto (DTU)" else 1, horizontal=True)
+    st.session_state.collecteurs["mode_dr"] = mode_col_r
+    if mode_col_r == "Manuel":
+        idx_cdr = diams_col_dispo.index(st.session_state.collecteurs["dr_man"]) if st.session_state.collecteurs["dr_man"] in diams_col_dispo else 0
+        st.session_state.collecteurs["dr_man"] = cc4.selectbox("Tube Coll. Retour", diams_col_dispo, index=idx_cdr, label_visibility="collapsed")
 tous_acc = st.session_state.cat_acc
 liste_acc = list(tous_acc.keys())
 coeff_k_base = {"Classe 2": 0.25, "Classe 3": 0.20, "Classe 4": 0.15}[isol]
 dt_amb = ((t_dep + t_ret) / 2) - t_amb
 dt_boucle = max(t_dep - t_ret, 1.0)
+
 lignes_calc = list()
 app_totaux_immeuble = dict()
 for b in st.session_state.boucles:
     for k_app, q_app in b["appareils"].items():
         app_totaux_immeuble[k_app] = app_totaux_immeuble.get(k_app, 0) + q_app
+
     mat_nom = b["mat"] if b["mat"] in GAMMES_TUBES else "Cuivre"
     diams_mat = GAMMES_TUBES[mat_nom]["diametres"]
     rug = GAMMES_TUBES[mat_nom]["rug_mm"]
     f_isol = GAMMES_TUBES[mat_nom]["facteur_isol"]
+
     nb_app, _, _, q_prob_ls, da_auto_lbl, da_auto_mm, v_puis_auto = calcul_dtu_aller(b["appareils"], mat_nom, v_max_dtu=1.5)
     if b.get("mode_da", "Auto (DTU)") == "Auto (DTU)":
         da_lbl, da_mm, v_puisage = da_auto_lbl, da_auto_mm, v_puis_auto
@@ -289,43 +307,67 @@ for b in st.session_state.boucles:
         da_lbl = b["da_manuel"] if b["da_manuel"] in diams_mat else next(iter(diams_mat))
         da_mm = diams_mat[da_lbl]
         v_puisage = (q_prob_ls / 1000.0) / (math.pi * ((da_mm / 1000.0) / 2.0)**2)
+
     dr_lbl = b["dr"] if b["dr"] in diams_mat else next(iter(diams_mat))
     dr_mm = diams_mat[dr_lbl]
     v_nom = b["vanne"] if b["vanne"] in tous_acc else next(iter(tous_acc))
     kvs_v = tous_acc[v_nom]["kvs"]
     sym_v = tous_acc[v_nom]["symbole"]
+
     pertes = (b["l_a"] + b["l_r"]) * coeff_k_base * f_isol * dt_amb
     q_lh = pertes / (1.163 * dt_boucle)
     q_m3h = q_lh / 1000.0
     q_m3s = q_m3h / 3600.0
+
     dp_a, _ = calcul_pdc_mce(q_m3s, da_mm, b["l_a"], rug)
     dp_r, v_r = calcul_pdc_mce(q_m3s, dr_mm, b["l_r"], rug)
     dp_res_tube = (dp_a + dp_r) * 1.25
     dp_min_v = ((q_m3h / kvs_v)**2) / 0.0981
+
     lignes_calc.append({"nom": b["nom"], "mat": mat_nom, "l_a": b["l_a"], "da_lbl": da_lbl, "da_mm": da_mm, "l_r": b["l_r"], "dr_lbl": dr_lbl, "dr_mm": dr_mm, "nb_app": nb_app, "q_prob_ls": q_prob_ls, "v_puisage": v_puisage, "pertes": pertes, "q_lh": q_lh, "q_m3h": q_m3h, "v_r": v_r, "dp_res_tube": dp_res_tube, "dp_acc_col": 0.0, "dp_min_v": dp_min_v, "vanne": v_nom, "kvs": kvs_v, "vanne_sym": sym_v})
 
-_, _, _, q_col_prob_ls, cda_auto_lbl, cda_auto_mm, v_col_puis_auto = calcul_dtu_aller(app_totaux_immeuble, col_mat, v_max_dtu=2.0)
-if mode_col_a == "Auto (DTU)":
-    cda_lbl, cda_mm, v_col_puis = cda_auto_lbl, cda_auto_mm, v_col_puis_auto
-else:
-    cda_lbl = st.session_state.collecteurs["da_man"]
-    cda_mm = GAMMES_TUBES[col_mat]["diametres"][cda_lbl]
-    v_col_puis = (q_col_prob_ls / 1000.0) / (math.pi * ((cda_mm / 1000.0) / 2.0)**2)
-
-cdr_lbl = st.session_state.collecteurs["dr_man"]
-cdr_mm = GAMMES_TUBES[col_mat]["diametres"][cdr_lbl]
+_, _, _, q_col_prob_ls, cda_auto_lbl, cda_auto_mm, v_col_puis_auto = calcul_dtu_aller(app_totaux_immeuble, col_mat, v_max_dtu=v_max_col_dtu)
+max_da_col_mm = max((x["da_mm"] for x in lignes_calc), default=0.0)
+diams_col_dict = GAMMES_TUBES[col_mat]["diametres"]
 rug_col = GAMMES_TUBES[col_mat]["rug_mm"]
 f_isol_col = GAMMES_TUBES[col_mat]["facteur_isol"]
+
+if mode_col_a == "Auto (DTU)":
+    cda_lbl, cda_mm, v_col_puis = cda_auto_lbl, cda_auto_mm, v_col_puis_auto
+    if cda_mm < max_da_col_mm:
+        for lbl_a, d_mm_a in diams_col_dict.items():
+            if d_mm_a >= max_da_col_mm:
+                cda_lbl, cda_mm = lbl_a, d_mm_a
+                v_col_puis = (q_col_prob_ls / 1000.0) / (math.pi * ((cda_mm / 1000.0) / 2.0)**2)
+                break
+else:
+    cda_lbl = st.session_state.collecteurs["da_man"]
+    cda_mm = diams_col_dict[cda_lbl]
+    v_col_puis = (q_col_prob_ls / 1000.0) / (math.pi * ((cda_mm / 1000.0) / 2.0)**2)
+
 pertes_collecteurs = (st.session_state.collecteurs["l_all"] + st.session_state.collecteurs["l_ret"]) * coeff_k_base * f_isol_col * dt_amb
 q_pertes_col_lh = pertes_collecteurs / (1.163 * dt_boucle)
 q_tot_lh = sum(x["q_lh"] for x in lignes_calc) + q_pertes_col_lh
 q_tot_m3h = q_tot_lh / 1000.0
 q_tot_m3s = q_tot_m3h / 3600.0
 
+if mode_col_r == "Auto (DTU)":
+    cdr_lbl = list(diams_col_dict.keys())[-1]
+    cdr_mm = diams_col_dict[cdr_lbl]
+    for lbl_r, d_mm_r in diams_col_dict.items():
+        dp_test, v_test = calcul_pdc_mce(q_tot_m3s, d_mm_r, 1.0, rug_col)
+        if v_test <= 0.50 and (dp_test * 1000.0) <= 15.0:
+            cdr_lbl, cdr_mm = lbl_r, d_mm_r
+            break
+else:
+    cdr_lbl = st.session_state.collecteurs["dr_man"] if st.session_state.collecteurs["dr_man"] in diams_col_dict else next(iter(diams_col_dict))
+    cdr_mm = diams_col_dict[cdr_lbl]
+
 dp_coll_all, _ = calcul_pdc_mce(q_tot_m3s, cda_mm, st.session_state.collecteurs["l_all"], rug_col)
 dp_coll_ret, v_coll_ret = calcul_pdc_mce(q_tot_m3s, cdr_mm, st.session_state.collecteurs["l_ret"], rug_col)
 dp_collecteurs_tot = (dp_coll_all + dp_coll_ret) * 1.25
 col_info = {"mat": col_mat, "l_all": st.session_state.collecteurs["l_all"], "da_lbl": cda_lbl, "q_prob_ls": q_col_prob_ls, "v_all_puis": v_col_puis, "dp_all": dp_coll_all*1.25, "l_ret": st.session_state.collecteurs["l_ret"], "dr_lbl": cdr_lbl, "v_ret": v_coll_ret, "dp_ret": dp_coll_ret*1.25}
+
 options_pos = list(("Collecteur Général Retour", "Collecteur Général Aller"))
 for x in lignes_calc:
     options_pos.append(f"{x['nom']} (Aller)")
