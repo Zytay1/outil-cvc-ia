@@ -290,8 +290,33 @@ for b in st.session_state.boucles:
         da_lbl = b["da_manuel"] if b["da_manuel"] in diams_mat else next(iter(diams_mat))
         da_mm = diams_mat[da_lbl]
         v_puisage = (q_prob_ls / 1000.0) / (math.pi * ((da_mm / 1000.0) / 2.0)**2)
-    dr_lbl = b["dr"] if b["dr"] in diams_mat else next(iter(diams_mat))
-    dr_mm = diams_mat[dr_lbl]
+        pertes = (b["l_a"] + b["l_r"]) * coeff_k_base * f_isol * dt_amb
+    q_lh = pertes / (1.163 * dt_boucle)
+    q_m3h = q_lh / 1000.0
+    q_m3s = q_m3h / 3600.0
+
+    if b.get("mode_dr", "Auto (DTU)") == "Auto (DTU)":
+        dr_lbl = next(iter(diams_mat))
+        dr_mm = diams_mat[dr_lbl]
+        for lbl_r, d_mm_r in diams_mat.items():
+            _, v_test_r = calcul_pdc_mce(q_m3s, d_mm_r, 1.0, rug)
+            if 0.20 <= v_test_r <= 0.50:
+                dr_lbl, dr_mm = lbl_r, d_mm_r
+                break
+            elif v_test_r < 0.20:
+                dr_lbl, dr_mm = lbl_r, d_mm_r
+                break
+    else:
+        dr_lbl = b["dr"] if b["dr"] in diams_mat else next(iter(diams_mat))
+        dr_mm = diams_mat[dr_lbl]
+
+    v_nom = b["vanne"] if b["vanne"] in tous_acc else next(iter(tous_acc))
+    kvs_v, sym_v = tous_acc[v_nom]["kvs"], tous_acc[v_nom]["symbole"]
+    dp_a, _ = calcul_pdc_mce(q_m3s, da_mm, b["l_a"], rug)
+    dp_r, v_r = calcul_pdc_mce(q_m3s, dr_mm, b["l_r"], rug)
+    dp_res_tube = (dp_a + dp_r) * 1.25
+    dp_min_v = ((q_m3h / kvs_v)**2) / 0.0981
+
     v_nom = b["vanne"] if b["vanne"] in tous_acc else next(iter(tous_acc))
     kvs_v, sym_v = tous_acc[v_nom]["kvs"], tous_acc[v_nom]["symbole"]
     pertes = (b["l_a"] + b["l_r"]) * coeff_k_base * f_isol * dt_amb
@@ -460,16 +485,24 @@ with tab_col:
                         st.session_state.boucles[i]["da_manuel"] = n_da
                         st.rerun()
 
+                                new_mdr = st.radio("Ø Retour", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.boucles[i].get("mode_dr", "Auto (DTU)") == "Auto (DTU)" else 1, horizontal=True, key=f"mdr_{i}")
+                if new_mdr != st.session_state.boucles[i].get("mode_dr", "Auto (DTU)"):
+                    st.session_state.boucles[i]["mode_dr"] = new_mdr
+                    st.rerun()
+
                 sc3, sc4 = st.columns(2)
                 n_lr = sc3.number_input("Long. Retour (m)", 1.0, 500.0, float(st.session_state.boucles[i]["l_r"]), 1.0, key=f"lr_{i}")
                 if n_lr != st.session_state.boucles[i]["l_r"]:
                     st.session_state.boucles[i]["l_r"] = n_lr
                     st.rerun()
-                idx_dr = diams_dispo.index(st.session_state.boucles[i]["dr"]) if st.session_state.boucles[i]["dr"] in diams_dispo else 0
-                n_dr = sc4.selectbox("Ø Retour", diams_dispo, index=idx_dr, key=f"dr_{i}")
-                if n_dr != st.session_state.boucles[i]["dr"]:
-                    st.session_state.boucles[i]["dr"] = n_dr
-                    st.rerun()
+                if new_mdr == "Auto (DTU)":
+                    sc4.text_input("Ø Retour (DTU)", value=lignes_calc[i]["dr_lbl"], disabled=True, key=f"dr_ro_{i}")
+                else:
+                    idx_dr = diams_dispo.index(st.session_state.boucles[i]["dr"]) if st.session_state.boucles[i]["dr"] in diams_dispo else 0
+                    n_dr = sc4.selectbox("Ø Retour", diams_dispo, index=idx_dr, key=f"dr_{i}")
+                    if n_dr != st.session_state.boucles[i]["dr"]:
+                        st.session_state.boucles[i]["dr"] = n_dr
+                        st.rerun()
 
                 idx_v = liste_acc.index(st.session_state.boucles[i]["vanne"]) if st.session_state.boucles[i]["vanne"] in liste_acc else 0
                 n_van = st.selectbox("Organe d'équilibrage", liste_acc, index=idx_v, key=f"van_{i}")
@@ -479,7 +512,8 @@ with tab_col:
 
                 calc = lignes_calc[i]
                 badge_v = "✅" if 0.20 <= calc["v_r"] <= 0.50 else "⚠️"
-                st.info(f"**Débit :** `{calc['q_lh']:.1f} L/h` | **PdC :** `{calc['dp_res']:.2f} mCE`\n\n**Kv :** `{calc['kv_req']:.2f}` ({calc['ouv']:.0f}%) | {badge_v} `v_ret={calc['v_r']:.2f} m/s`")
+                pdc_mmce = calc['dp_res'] * 1000.0
+                st.info(f"**Débit :** `{calc['q_lh']:.1f} L/h` | **PdC :** `{calc['dp_res']:.3f} mCE` ({pdc_mmce:.0f} mmCE)\n\n**Kv :** `{calc['kv_req']:.2f}` ({calc['ouv']:.0f}%) | {badge_v} `v_ret={calc['v_r']:.2f} m/s`")
 
     if a_supprimer is not None:
         st.session_state.boucles.pop(a_supprimer)
