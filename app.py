@@ -333,7 +333,7 @@ for x in lignes_calc:
 sig_refresh = f"<!-- v_{len(acc_places)}_{sum(a['qte'] for a in acc_places)}_{len(lignes_calc)} -->"
 html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc) + sig_refresh
 h_dyn = 560 if len(lignes_calc) <= 3 else (490 if len(lignes_calc) == 4 else 430)
-components.html(html_interactif, height=h_dyn)
+components.html(html_interactif, height=680)
 
 cols_ui = st.columns(len(st.session_state.boucles))
 a_supprimer = None
