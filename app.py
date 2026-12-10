@@ -162,7 +162,7 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
         pipes_js.append({"nom": f"{b['nom']} (Aller)", "type": "V", "x": xc, "y1": 85, "y2": y_aller - 10, "q": b["q_m3h"]})
         pipes_js.append({"nom": f"{b['nom']} (Retour)", "type": "V", "x": xr, "y1": 95, "y2": 290, "q": b["q_m3h"]})
         is_def = (i == idx_defav)
-                if is_def:
+        if is_def:
             svg.append(f'<rect x="{xc - 46}" y="8" width="100" height="14" rx="7" fill="#fdf2f2" stroke="#d9534f" stroke-width="0.8"/><text x="{xc + 4}" y="18" fill="#b91c1c" font-size="8" font-weight="bold" text-anchor="middle">★ Défavorisée</text>')
         svg.append(f'<rect x="{xc - 68}" y="25" width="144" height="44" rx="5" fill="{"#fffafa" if is_def else "white"}" stroke="{"#d9534f" if is_def else "#bbbbbb"}" stroke-width="1.2"/><text x="{xc + 4}" y="40" fill="#111" font-size="10.5" font-weight="bold" text-anchor="middle">{b["nom"][:14]} ({b["mat"]})</text><text x="{xc + 4}" y="53" fill="#b30000" font-size="9" font-weight="bold" text-anchor="middle">Aller: {b["da_lbl"].split("(")[0].strip()} ({b["q_prob_ls"]:.2f} L/s)</text><text x="{xc + 4}" y="65" fill="#444" font-size="9" text-anchor="middle">Bouc: {b["q_lh"]:.0f} L/h | Kv {b["kv_req"]:.2f}</text>')
 
