@@ -192,15 +192,23 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
     pipes_str = json.dumps(pipes_js)
     b_open = "<" + "script>"
     b_close = "</" + "script>"
-    js_body = f"""
+        js_body = f"""
     const pipes = {pipes_str}; const baseHmt = {hmt_base_sans_acc}; const qTotLh = {q_tot_lh};
     const svgEl = document.getElementById("synoptique-svg"); const infoBar = document.getElementById("info-bar"); const pompeLbl = document.getElementById("pompe-label"); let dragged = null;
     function getMousePos(evt) {{ const CTM = svgEl.getScreenCTM(); return {{ x: (evt.clientX - CTM.e) / CTM.a, y: (evt.clientY - CTM.f) / CTM.d }}; }}
+    function restaurerPositions() {{
+        const saved = JSON.parse(localStorage.getItem("cvc_acc_pos") || "{{}}");
+        document.querySelectorAll(".draggable-acc").forEach(el => {{
+            const key = el.dataset.nom + "_" + el.dataset.idx;
+            if (saved[key]) el.setAttribute("transform", "translate(" + saved[key].x + "," + saved[key].y + ")");
+        }});
+    }}
     function majCalculs() {{
-        let totAccDp = 0;
+        let totAccDp = 0; const saved = {{}};
         document.querySelectorAll(".draggable-acc").forEach(el => {{
             const tr = el.getAttribute("transform").match(/translate\\(([-0-9.]+),([-0-9.]+)\\)/);
             const x = parseFloat(tr[1]), y = parseFloat(tr[2]);
+            saved[el.dataset.nom + "_" + el.dataset.idx] = {{ x: x, y: y }};
             let bestP = pipes[0], minD = 99999;
             pipes.forEach(p => {{ let d = p.type === "H" ? Math.abs(y - p.y) : Math.abs(x - p.x); if (d < minD) {{ minD = d; bestP = p; }} }});
             const kvs = parseFloat(el.dataset.kvs), qte = parseInt(el.dataset.qte);
@@ -208,6 +216,7 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
             if (bestP.nom.startsWith("Collecteur")) totAccDp += dp;
             el.querySelector("title").textContent = el.dataset.nom + " | Sur: " + bestP.nom + " | PdC: " + dp.toFixed(3) + " mCE";
         }});
+        localStorage.setItem("cvc_acc_pos", JSON.stringify(saved));
         pompeLbl.textContent = Math.round(qTotLh) + " L/h | " + (baseHmt + totAccDp).toFixed(2) + " mCE";
     }}
     svgEl.addEventListener("mousedown", e => {{ const g = e.target.closest(".draggable-acc"); if (g) dragged = g; }});
@@ -220,13 +229,13 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
             else {{ const cy = Math.max(p.y1, Math.min(p.y2, pt.y)); const d = Math.hypot(pt.x - p.x, pt.y - cy); if (d < minD) {{ minD = d; bestP = p; sx = p.x; sy = cy; }} }}
         }});
         dragged.setAttribute("transform", "translate(" + sx + "," + sy + ")");
-        infoBar.innerHTML = "📍 <b>" + dragged.dataset.nom + "</b> déplacé sur : <b>" + bestP.nom + "</b>";
+        infoBar.innerHTML = "📍 <b>" + dragged.dataset.nom + "</b> fixé sur : <b>" + bestP.nom + "</b>";
         majCalculs();
     }});
     window.addEventListener("mouseup", () => {{ dragged = null; }});
-    majCalculs();
+    restaurerPositions(); majCalculs();
     """
-    header = '<div id="info-bar" style="font-size:13px; color:#1f2328; margin-bottom:6px; padding:6px 10px; background:#f6f8fa; border-radius:6px; border:1px solid #d0d7de;">🖱️ <b>Glissez-déposez</b> les accessoires directement sur les tuyaux !</div>'
+    header = '<div id="info-bar" style="font-size:13px; color:#1f2328; margin-bottom:6px; padding:6px 10px; background:#f6f8fa; border-radius:6px; border:1px solid #d0d7de;">🖱️ <b>Glissez-déposez</b> les accessoires sur les tuyaux : leur position reste mémorisée !</div>'
     return header + svg_str + b_open + js_body + b_close
 c1, c2, c3, c4, c5 = st.columns(list((1, 1, 1, 1.1, 1.4)))
 t_dep = c1.number_input("T° Départ (°C)", 55.0, 70.0, 60.0, 1.0)
@@ -239,7 +248,6 @@ with c5:
         num = len(st.session_state.boucles) + 1
         st.session_state.boucles.append({"nom": f"Colonne {num}", "mat": "Cuivre", "l_a": 35.0, "mode_da": "Auto (DTU)", "da_manuel": "20x22 (Ø int 20 mm)", "dr": "14x16 (Ø int 14 mm)", "l_r": 35.0, "vanne": next(iter(st.session_state.cat_acc)), "appareils": {"Douche": 3, "Lavabo": 3}})
         st.rerun()
-
 with st.expander("📏 Dimensionnement des Collecteurs Généraux (Aller & Retour)", expanded=True):
     liste_mats = list(GAMMES_TUBES.keys())
     cc1, cc2, cc3, cc4, cc5 = st.columns(list((1.2, 1, 1.5, 1, 1.5)))
@@ -263,18 +271,15 @@ liste_acc = list(tous_acc.keys())
 coeff_k_base = {"Classe 2": 0.25, "Classe 3": 0.20, "Classe 4": 0.15}[isol]
 dt_amb = ((t_dep + t_ret) / 2) - t_amb
 dt_boucle = max(t_dep - t_ret, 1.0)
-
 lignes_calc = list()
 app_totaux_immeuble = dict()
 for b in st.session_state.boucles:
     for k_app, q_app in b["appareils"].items():
         app_totaux_immeuble[k_app] = app_totaux_immeuble.get(k_app, 0) + q_app
-
     mat_nom = b["mat"] if b["mat"] in GAMMES_TUBES else "Cuivre"
     diams_mat = GAMMES_TUBES[mat_nom]["diametres"]
     rug = GAMMES_TUBES[mat_nom]["rug_mm"]
     f_isol = GAMMES_TUBES[mat_nom]["facteur_isol"]
-
     nb_app, _, _, q_prob_ls, da_auto_lbl, da_auto_mm, v_puis_auto = calcul_dtu_aller(b["appareils"], mat_nom, v_max_dtu=1.5)
     if b.get("mode_da", "Auto (DTU)") == "Auto (DTU)":
         da_lbl, da_mm, v_puisage = da_auto_lbl, da_auto_mm, v_puis_auto
@@ -282,23 +287,19 @@ for b in st.session_state.boucles:
         da_lbl = b["da_manuel"] if b["da_manuel"] in diams_mat else next(iter(diams_mat))
         da_mm = diams_mat[da_lbl]
         v_puisage = (q_prob_ls / 1000.0) / (math.pi * ((da_mm / 1000.0) / 2.0)**2)
-
     dr_lbl = b["dr"] if b["dr"] in diams_mat else next(iter(diams_mat))
     dr_mm = diams_mat[dr_lbl]
     v_nom = b["vanne"] if b["vanne"] in tous_acc else next(iter(tous_acc))
     kvs_v = tous_acc[v_nom]["kvs"]
     sym_v = tous_acc[v_nom]["symbole"]
-
     pertes = (b["l_a"] + b["l_r"]) * coeff_k_base * f_isol * dt_amb
     q_lh = pertes / (1.163 * dt_boucle)
     q_m3h = q_lh / 1000.0
     q_m3s = q_m3h / 3600.0
-
     dp_a, _ = calcul_pdc_mce(q_m3s, da_mm, b["l_a"], rug)
     dp_r, v_r = calcul_pdc_mce(q_m3s, dr_mm, b["l_r"], rug)
     dp_res_tube = (dp_a + dp_r) * 1.25
     dp_min_v = ((q_m3h / kvs_v)**2) / 0.0981
-
     lignes_calc.append({"nom": b["nom"], "mat": mat_nom, "l_a": b["l_a"], "da_lbl": da_lbl, "da_mm": da_mm, "l_r": b["l_r"], "dr_lbl": dr_lbl, "dr_mm": dr_mm, "nb_app": nb_app, "q_prob_ls": q_prob_ls, "v_puisage": v_puisage, "pertes": pertes, "q_lh": q_lh, "q_m3h": q_m3h, "v_r": v_r, "dp_res_tube": dp_res_tube, "dp_acc_col": 0.0, "dp_min_v": dp_min_v, "vanne": v_nom, "kvs": kvs_v, "vanne_sym": sym_v})
 
 _, _, _, q_col_prob_ls, cda_auto_lbl, cda_auto_mm, v_col_puis_auto = calcul_dtu_aller(app_totaux_immeuble, col_mat, v_max_dtu=2.0)
@@ -367,22 +368,30 @@ for i, col_box in enumerate(cols_ui):
     with col_box:
         with st.container(border=True):
             h1, h2 = st.columns(list((4, 1)))
-            st.session_state.boucles[i]["nom"] = h1.text_input("Nom", value=st.session_state.boucles[i]["nom"], key=f"nom_{i}", label_visibility="collapsed")
+            new_nom = h1.text_input("Nom", value=st.session_state.boucles[i]["nom"], key=f"nom_{i}", label_visibility="collapsed")
+            if new_nom != st.session_state.boucles[i]["nom"]:
+                st.session_state.boucles[i]["nom"] = new_nom
+                st.rerun()
             if len(st.session_state.boucles) > 1 and h2.button("🗑️", key=f"del_b_{i}", help="Supprimer cette boucle"):
                 a_supprimer = i
 
             idx_m = liste_mats.index(st.session_state.boucles[i]["mat"]) if st.session_state.boucles[i]["mat"] in liste_mats else 0
             new_mat = st.selectbox("Matériau canalisation", liste_mats, index=idx_m, key=f"mat_{i}")
-            st.session_state.boucles[i]["mat"] = new_mat
+            if new_mat != st.session_state.boucles[i]["mat"]:
+                st.session_state.boucles[i]["mat"] = new_mat
+                st.rerun()
             diams_dispo = list(GAMMES_TUBES[new_mat]["diametres"].keys())
 
-            with st.expander(f"🚿 Appareils sanitaires ({lignes_calc[i]['nb_app']} app. | {lignes_calc[i]['q_prob_ls']:.2f} L/s)", expanded=False):
+            with st.expander(f"🚿 Appareils ({lignes_calc[i]['nb_app']} app. | {lignes_calc[i]['q_prob_ls']:.2f} L/s)", expanded=False):
                 app_dict = st.session_state.boucles[i]["appareils"]
                 a_retirer_app = None
                 for app_nom, qte_app in list(app_dict.items()):
                     ac1, ac2, ac3 = st.columns(list((2.5, 1.5, 0.8)))
                     ac1.write(f"{app_nom}")
-                    app_dict[app_nom] = ac2.number_input("Qté", 1, 50, int(qte_app), 1, key=f"qapp_{i}_{app_nom}", label_visibility="collapsed")
+                    nq = ac2.number_input("Qté", 1, 50, int(qte_app), 1, key=f"qapp_{i}_{app_nom}", label_visibility="collapsed")
+                    if nq != qte_app:
+                        app_dict[app_nom] = nq
+                        st.rerun()
                     if ac3.button("✖", key=f"delapp_{i}_{app_nom}"):
                         a_retirer_app = app_nom
                 if a_retirer_app:
@@ -394,28 +403,46 @@ for i, col_box in enumerate(cols_ui):
                     app_dict[app_a_ajouter] = app_dict.get(app_a_ajouter, 0) + 1
                     st.rerun()
 
-            st.session_state.boucles[i]["mode_da"] = st.radio("Dimensionnement Ø Aller", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.boucles[i].get("mode_da", "Auto (DTU)") == "Auto (DTU)" else 1, horizontal=True, key=f"mda_{i}")
+            new_mda = st.radio("Ø Aller", list(("Auto (DTU)", "Manuel")), index=0 if st.session_state.boucles[i].get("mode_da", "Auto (DTU)") == "Auto (DTU)" else 1, horizontal=True, key=f"mda_{i}")
+            if new_mda != st.session_state.boucles[i].get("mode_da", "Auto (DTU)"):
+                st.session_state.boucles[i]["mode_da"] = new_mda
+                st.rerun()
+
             sc1, sc2 = st.columns(2)
-            st.session_state.boucles[i]["l_a"] = sc1.number_input("Long. Aller (m)", 1.0, 500.0, float(st.session_state.boucles[i]["l_a"]), 1.0, key=f"la_{i}")
-            if st.session_state.boucles[i]["mode_da"] == "Auto (DTU)":
-                sc2.text_input("Ø Aller (Calculé DTU)", value=lignes_calc[i]["da_lbl"], disabled=True, key=f"da_ro_{i}")
+            n_la = sc1.number_input("Long. Aller (m)", 1.0, 500.0, float(st.session_state.boucles[i]["l_a"]), 1.0, key=f"la_{i}")
+            if n_la != st.session_state.boucles[i]["l_a"]:
+                st.session_state.boucles[i]["l_a"] = n_la
+                st.rerun()
+            if new_mda == "Auto (DTU)":
+                sc2.text_input("Ø Aller (DTU)", value=lignes_calc[i]["da_lbl"], disabled=True, key=f"da_ro_{i}")
             else:
                 idx_da = diams_dispo.index(st.session_state.boucles[i]["da_manuel"]) if st.session_state.boucles[i]["da_manuel"] in diams_dispo else 0
-                st.session_state.boucles[i]["da_manuel"] = sc2.selectbox("Ø Aller", diams_dispo, index=idx_da, key=f"da_man_{i}")
+                n_da = sc2.selectbox("Ø Aller", diams_dispo, index=idx_da, key=f"da_man_{i}")
+                if n_da != st.session_state.boucles[i]["da_manuel"]:
+                    st.session_state.boucles[i]["da_manuel"] = n_da
+                    st.rerun()
 
             sc3, sc4 = st.columns(2)
-            st.session_state.boucles[i]["l_r"] = sc3.number_input("Long. Retour (m)", 1.0, 500.0, float(st.session_state.boucles[i]["l_r"]), 1.0, key=f"lr_{i}")
+            n_lr = sc3.number_input("Long. Retour (m)", 1.0, 500.0, float(st.session_state.boucles[i]["l_r"]), 1.0, key=f"lr_{i}")
+            if n_lr != st.session_state.boucles[i]["l_r"]:
+                st.session_state.boucles[i]["l_r"] = n_lr
+                st.rerun()
             idx_dr = diams_dispo.index(st.session_state.boucles[i]["dr"]) if st.session_state.boucles[i]["dr"] in diams_dispo else 0
-            st.session_state.boucles[i]["dr"] = sc4.selectbox("Ø Retour", diams_dispo, index=idx_dr, key=f"dr_{i}")
+            n_dr = sc4.selectbox("Ø Retour", diams_dispo, index=idx_dr, key=f"dr_{i}")
+            if n_dr != st.session_state.boucles[i]["dr"]:
+                st.session_state.boucles[i]["dr"] = n_dr
+                st.rerun()
 
             idx_v = liste_acc.index(st.session_state.boucles[i]["vanne"]) if st.session_state.boucles[i]["vanne"] in liste_acc else 0
-            st.session_state.boucles[i]["vanne"] = st.selectbox("Organe d'équilibrage", liste_acc, index=idx_v, key=f"van_{i}")
+            n_van = st.selectbox("Organe d'équilibrage", liste_acc, index=idx_v, key=f"van_{i}")
+            if n_van != st.session_state.boucles[i]["vanne"]:
+                st.session_state.boucles[i]["vanne"] = n_van
+                st.rerun()
 
             calc = lignes_calc[i]
             badge_v = "✅" if 0.20 <= calc["v_r"] <= 0.50 else "⚠️"
-            st.markdown(f"**Réglage :** `Kv = {calc['kv_req']:.2f}` ({calc['ouv']:.0f}%) | {badge_v} `v_ret = {calc['v_r']:.2f} m/s`")
+            st.info(f"**Débit :** `{calc['q_lh']:.1f} L/h` | **PdC :** `{calc['dp_res']:.2f} mCE`\n\n**Kv :** `{calc['kv_req']:.2f}` ({calc['ouv']:.0f}%) | {badge_v} `v={calc['v_r']:.2f} m/s`")
 
-if a_supprimer is not None:
     st.session_state.boucles.pop(a_supprimer)
     st.rerun()
 st.error(f"🎯 **Boucle la plus défavorisée :** **{lignes_calc[idx_defav]['nom']}**  |  **Pompe ECS :** Débit = **{q_tot_lh:.1f} L/h** ({q_tot_m3h:.2f} m³/h) — HMT de base = **{hmt_base_sans_acc:.2f} mCE**")
