@@ -2,13 +2,11 @@ import streamlit as st
 import math
 import pandas as pd
 import matplotlib.pyplot as plt
-import matplotlib.patches as patches
 from pypdf import PdfReader
-from fpdf import FPDF
 from google import genai
 
 st.set_page_config(page_title="Suite CVC & IA Pro", page_icon="❄️", layout="wide")
-st.title("❄️ Suite Ingénierie CVC & IA (Bouclage ECS & Acoustique)")
+st.title("❄️ Suite Ingénierie CVC & IA (Synoptique Interactif)")
 
 api_key = st.secrets.get("GEMINI_API_KEY", "")
 client = genai.Client(api_key=api_key) if api_key else None
@@ -36,274 +34,216 @@ CATALOGUE_ACCESSOIRES = {
 if "custom_acc" not in st.session_state:
     st.session_state.custom_acc = dict()
 
-def dessiner_schema_bouclage(lignes_b, boucle_defav_nom, q_tot_lh, hmt_pompe_mce):
-    nb = len(lignes_b)
-    fig_w = max(10, 3.2 + nb * 2.6)
-    fig, ax = plt.subplots(figsize=(fig_w, 5.2))
-    ax.set_xlim(0, 3.2 + nb * 2.6)
-    ax.set_ylim(0, 6.5)
-    ax.axis("off")
+if "boucles_data" not in st.session_state:
+    st.session_state.boucles_data = list((
+        {"nom": "Colonne 1", "l_a": 25.0, "d_a": 20.0, "l_r": 25.0, "d_r": 14.0, "vanne": "IMI TA - TA-Therm DN15 (Kvs 1.10)"},
+        {"nom": "Colonne 2", "l_a": 40.0, "d_a": 26.0, "l_r": 40.0, "d_r": 16.0, "vanne": "Oventrop - Aquastrom T plus DN15 (Kvs 0.95)"},
+        {"nom": "Colonne 3", "l_a": 55.0, "d_a": 26.0, "l_r": 55.0, "d_r": 16.0, "vanne": "Caleffi - ThermoSetter 116 DN15 (Kvs 1.25)"}
+    ))
 
-    # 1. Production ECS (Ballon rouge à gauche)
-    ballon = patches.FancyBboxPatch((0.6, 0.8), 1.1, 2.3, boxstyle="round,pad=0.1,rounding_size=0.45", facecolor="#e61919", edgecolor="#800000", linewidth=2, zorder=3)
-    ax.add_patch(ballon)
-    ax.text(1.15, 2.05, "Production\nECS", color="white", fontweight="bold", ha="center", va="center", fontsize=10, zorder=4)
-    # Manomètre stylisé sur le ballon
-    ax.add_patch(plt.Circle((1.15, 1.3), 0.16, facecolor="white", edgecolor="black", linewidth=1, zorder=4))
-    ax.plot([1.15, 1.24], [1.3, 1.38], color="black", linewidth=1.2, zorder=5)
-    # Arrivée eau froide à gauche
-    ax.plot([0.05, 0.6], [1.4, 1.4], color="#e61919", linewidth=3)
+def generer_svg_synoptique(lignes_calc, idx_defav, q_tot_lh, hmt_pompe):
+    nb = len(lignes_calc)
+    w_total = max(850, 290 + nb * 230)
+    h_total = 350
+    x_first = 310
+    step_x = 230
+    x_last = x_first + (nb - 1) * step_x
+    y_aller = 265
+    y_retour = 310
 
-    # 2. Collecteur Aller (Rouge) & Collecteur Retour (Jaune pointillé)
-    x_first_col = 3.0
-    x_last_col = 3.0 + (nb - 1) * 2.5
-    y_col_aller = 1.4
-    y_col_retour = 0.85
+    svg = list()
+    svg.append(f'<svg viewBox="0 0 {w_total} {h_total}" style="width:100%; height:auto; background:#ffffff; border:1px solid #e0e0e0; border-radius:10px; font-family:Arial,sans-serif;">')
+    svg.append('<defs><linearGradient id="ballonGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#b30000"/><stop offset="40%" stop-color="#ff2a2a"/><stop offset="100%" stop-color="#990000"/></linearGradient></defs>')
 
-    ax.plot([1.7, x_last_col], [y_col_aller, y_col_aller], color="#e61919", linewidth=3.5, zorder=2)
-    ax.plot([1.7, x_last_col + 0.55], [y_col_retour, y_col_retour], color="#f2b705", linestyle="--", linewidth=3, zorder=2)
+    # Collecteur Aller (Rouge) & Retour (Jaune pointillé)
+    svg.append(f'<line x1="15" y1="{y_aller}" x2="{x_last}" y2="{y_aller}" stroke="#e61919" stroke-width="4.5"/>')
+    svg.append(f'<line x1="120" y1="{y_retour}" x2="{x_last + 48}" y2="{y_retour}" stroke="#f2b705" stroke-width="4" stroke-dasharray="9,5"/>')
 
-    # 3. Pompe de circulation + Vanne sur le collecteur retour
-    ax.add_patch(plt.Circle((2.15, y_col_retour), 0.22, facecolor="white", edgecolor="black", linewidth=1.8, zorder=4))
-    tri_pompe = patches.Polygon([[2.03, y_col_retour], [2.25, y_col_retour + 0.14], [2.25, y_col_retour - 0.14]], closed=True, facecolor="white", edgecolor="black", linewidth=1.3, zorder=5)
-    ax.add_patch(tri_pompe)
-    ax.text(2.15, 0.35, f"Pompe ECS\n{q_tot_lh:.0f} L/h | {hmt_pompe_mce:.2f} mCE", fontsize=7.5, fontweight="bold", ha="center", va="top", bbox=dict(boxstyle="round,pad=0.2", facecolor="#fff8dc", edgecolor="#f2b705"))
+    # Ballon Production ECS
+    svg.append('<rect x="45" y="165" width="85" height="165" rx="35" fill="url(#ballonGrad)" stroke="#660000" stroke-width="2"/>')
+    svg.append('<text x="87" y="225" fill="white" font-size="13" font-weight="bold" text-anchor="middle">Production</text>')
+    svg.append('<text x="87" y="242" fill="white" font-size="13" font-weight="bold" text-anchor="middle">ECS</text>')
+    svg.append('<circle cx="87" cy="272" r="11" fill="white" stroke="black" stroke-width="1.5"/>')
+    svg.append('<line x1="87" y1="272" x2="94" y2="265" stroke="black" stroke-width="1.5"/>')
 
-    # Symbole vanne générale retour
-    ax.add_patch(patches.Polygon([[2.55, y_col_retour - 0.1], [2.55, y_col_retour + 0.1], [2.67, y_col_retour]], closed=True, facecolor="white", edgecolor="black", linewidth=1.2, zorder=4))
-    ax.add_patch(patches.Polygon([[2.79, y_col_retour - 0.1], [2.79, y_col_retour + 0.1], [2.67, y_col_retour]], closed=True, facecolor="white", edgecolor="black", linewidth=1.2, zorder=4))
+    # Pompe de circulation + Vanne générale retour
+    svg.append(f'<circle cx="175" cy="{y_retour}" r="16" fill="white" stroke="black" stroke-width="2"/>')
+    svg.append(f'<polygon points="165,{y_retour} 183,{y_retour-10} 183,{y_retour+10}" fill="white" stroke="black" stroke-width="1.5"/>')
+    svg.append(f'<rect x="130" y="330" width="95" height="17" rx="3" fill="#fff8dc" stroke="#f2b705"/>')
+    svg.append(f'<text x="177" y="342" fill="#333" font-size="9.5" font-weight="bold" text-anchor="middle">{q_tot_lh:.0f} L/h | {hmt_pompe:.2f} mCE</text>')
 
-    # Flèches de sens de circulation globales
-    ax.annotate("", xy=(2.45, y_col_aller + 0.18), xytext=(1.9, y_col_aller + 0.18), arrowprops=dict(arrowstyle="->", color="#e61919", lw=1.8))
-    ax.annotate("", xy=(1.85, y_col_retour + 0.24), xytext=(2.4, y_col_retour + 0.24), arrowprops=dict(arrowstyle="->", color="#f2b705", lw=1.8))
+    # Vanne papillon horizontale sur collecteur retour
+    svg.append(f'<polygon points="215,{y_retour-7} 215,{y_retour+7} 225,{y_retour}" fill="white" stroke="black" stroke-width="1.5"/>')
+    svg.append(f'<polygon points="235,{y_retour-7} 235,{y_retour+7} 225,{y_retour}" fill="white" stroke="black" stroke-width="1.5"/>')
 
-    # 4. Boucles / Colonnes montantes & Retours
-    for idx, b in enumerate(lignes_b):
-        xc = x_first_col + idx * 2.5
-        xr = xc + 0.55
-        is_defav = (b["boucle"] == boucle_defav_nom)
+    # Flèches globales
+    svg.append(f'<polygon points="185,{y_aller-9} 175,{y_aller-13} 175,{y_aller-5}" fill="#e61919"/>')
+    svg.append(f'<polygon points="195,{y_retour-9} 205,{y_retour-13} 205,{y_retour-5}" fill="#f2b705"/>')
 
-        # Encadré discret si boucle la plus défavorisée
-        if is_defav:
-            cadre = patches.FancyBboxPatch((xc - 0.85, 1.65), 1.85, 4.55, boxstyle="round,pad=0.05", facecolor="#ffe6e6", edgecolor="#cc0000", linestyle=":", linewidth=1.5, zorder=1)
-            ax.add_patch(cadre)
-            ax.text(xc + 0.07, 6.02, "★ PLUS DÉFAVORISÉE", color="#cc0000", fontsize=7.5, fontweight="bold", ha="center")
+    # Colonnes / Boucles
+    for i, b in enumerate(lignes_calc):
+        xc = x_first + i * step_x
+        xr = xc + 45
+        is_def = (i == idx_defav)
+
+        if is_def:
+            svg.append(f'<rect x="{xc - 68}" y="8" width="142" height="328" rx="8" fill="#fff0f0" stroke="#cc0000" stroke-width="1.5" stroke-dasharray="4,3"/>')
+            svg.append(f'<text x="{xc + 3}" y="22" fill="#cc0000" font-size="9.5" font-weight="bold" text-anchor="middle">★ PLUS DÉFAVORISÉE</text>')
+
+        # Bandeau titre & résultats en haut de chaque colonne
+        svg.append(f'<rect x="{xc - 60}" y="27" width="126" height="38" rx="5" fill="white" stroke="{"#cc0000" if is_def else "#bbbbbb"}" stroke-width="1.2"/>')
+        svg.append(f'<text x="{xc + 3}" y="41" fill="#111" font-size="11" font-weight="bold" text-anchor="middle">{b["nom"][:18]}</text>')
+        svg.append(f'<text x="{xc + 3}" y="56" fill="#444" font-size="9.5" text-anchor="middle">{b["q_lh"]:.0f} L/h | {b["v_r"]:.2f} m/s | Kv {b["kv_req"]:.2f}</text>')
 
         # Colonne montante Aller (Rouge)
-        ax.plot([xc, xc], [y_col_aller, 5.75], color="#e61919", linewidth=3, zorder=2)
-        # 3 Antennes + Douches/Puisages à gauche
-        for y_ant in [2.6, 3.8, 5.0]:
-            ax.plot([xc - 0.55, xc], [y_ant, y_ant], color="#e61919", linewidth=2.2)
-            ax.plot([xc - 0.68, xc - 0.42], [y_ant - 0.08, y_ant - 0.08], color="black", linewidth=2.5)
-            for dx in [-0.62, -0.55, -0.48]:
-                ax.plot([dx, dx], [y_ant - 0.14, y_ant - 0.42], color="black", linestyle=":", linewidth=0.9)
+        svg.append(f'<line x1="{xc}" y1="72" x2="{xc}" y2="{y_aller}" stroke="#e61919" stroke-width="4"/>')
 
-        # Piquage haut retour + Descente Retour (Jaune pointillé)
-        ax.plot([xc, xr], [5.45, 5.45], color="#f2b705", linestyle="--", linewidth=2.5)
-        ax.plot([xr, xr], [y_col_retour, 5.45], color="#f2b705", linestyle="--", linewidth=2.5, zorder=2)
+        # 3 Antennes + Douches à gauche
+        for ya in (115, 165, 215):
+            svg.append(f'<line x1="{xc - 42}" y1="{ya}" x2="{xc}" y2="{ya}" stroke="#e61919" stroke-width="3"/>')
+            svg.append(f'<line x1="{xc - 52}" y1="{ya + 4}" x2="{xc - 32}" y2="{ya + 4}" stroke="black" stroke-width="3"/>')
+            svg.append(f'<line x1="{xc - 47}" y1="{ya + 8}" x2="{xc - 47}" y2="{ya + 22}" stroke="black" stroke-width="1" stroke-dasharray="2,2"/>')
+            svg.append(f'<line x1="{xc - 42}" y1="{ya + 8}" x2="{xc - 42}" y2="{ya + 22}" stroke="black" stroke-width="1" stroke-dasharray="2,2"/>')
+            svg.append(f'<line x1="{xc - 37}" y1="{ya + 8}" x2="{xc - 37}" y2="{ya + 22}" stroke="black" stroke-width="1" stroke-dasharray="2,2"/>')
 
-        # Flèches Aller (montant) et Retour (descendant)
-        ax.annotate("", xy=(xc + 0.16, 4.2), xytext=(xc + 0.16, 3.5), arrowprops=dict(arrowstyle="->", color="#e61919", lw=1.5))
-        ax.annotate("", xy=(xr + 0.16, 3.5), xytext=(xr + 0.16, 4.2), arrowprops=dict(arrowstyle="->", color="#f2b705", lw=1.5))
+        # Retour en pointillés jaunes
+        svg.append(f'<line x1="{xc}" y1="88" x2="{xr}" y2="88" stroke="#f2b705" stroke-width="3.5" stroke-dasharray="7,4"/>')
+        svg.append(f'<line x1="{xr}" y1="88" x2="{xr}" y2="{y_retour}" stroke="#f2b705" stroke-width="3.5" stroke-dasharray="7,4"/>')
 
-        # Organe d'équilibrage (Vanne papillon verticale sur le retour)
-        yv = 1.15
-        ax.add_patch(patches.Polygon([[xr - 0.1, yv - 0.11], [xr + 0.1, yv - 0.11], [xr, yv]], closed=True, facecolor="white", edgecolor="black", linewidth=1.2, zorder=4))
-        ax.add_patch(patches.Polygon([[xr - 0.1, yv + 0.11], [xr + 0.1, yv + 0.11], [xr, yv]], closed=True, facecolor="white", edgecolor="black", linewidth=1.2, zorder=4))
-        ax.plot([xr, xr + 0.16], [yv, yv], color="black", linewidth=1.1)
+        # Organe d'équilibrage en pied de colonne
+        yv = 288
+        svg.append(f'<polygon points="{xr-7},{yv-8} {xr+7},{yv-8} {xr},{yv}" fill="white" stroke="black" stroke-width="1.5"/>')
+        svg.append(f'<polygon points="{xr-7},{yv+8} {xr+7},{yv+8} {xr},{yv}" fill="white" stroke="black" stroke-width="1.5"/>')
+        svg.append(f'<line x1="{xr}" y1="{yv}" x2="{xr+12}" y2="{yv}" stroke="black" stroke-width="1.5"/>')
 
-        # Étiquette d'informations techniques en haut de chaque colonne
-        nom_vanne_court = b["vanne"].split("(")[0].strip()[:22]
-        info_txt = f"{b['boucle']}\nQ = {b['q_lh']:.1f} L/h | v = {b['v_r']:.2f} m/s\nPdC = {b['dp_res']:.2f} mCE | Kv = {b['kv_req']:.2f}\n[{nom_vanne_court}]"
-        ax.text(xc + 0.05, 5.82 if not is_defav else 5.65, info_txt, fontsize=7, ha="center", va="bottom",
-                bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="#cc0000" if is_defav else "#cccccc", lw=1.2))
+    svg.append('</svg>')
+    return "".join(svg)
+    menu = st.sidebar.radio("Modules CVC", list(("💧 Synoptique Bouclage ECS", "🔊 Étude Acoustique", "📄 Analyse PDF CCTP & IA")))
 
-    plt.tight_layout()
-    return fig
-def clean_txt(t):
-    return str(t).encode("latin-1", "replace").decode("latin-1")
-
-menu = st.sidebar.radio("Modules CVC", list(("💧 Bouclage ECS & Schéma", "🔊 Étude Acoustique", "📄 Analyse PDF CCTP & IA")))
-
-if menu == "💧 Bouclage ECS & Schéma":
-    st.header("💧 Dimensionnement Bouclage ECS & Schéma de Principe")
+if menu == "💧 Synoptique Bouclage ECS":
+    st.header("💧 Synoptique Interactif de Bouclage ECS")
     
-    with st.expander("➕ Ajouter un accessoire personnalisé au catalogue (IMI, Oventrop, Caleffi...)"):
-        ca1, ca2, ca3, ca4 = st.columns(4)
-        new_marque = ca1.text_input("Marque", "IMI TA")
-        new_modele = ca2.text_input("Référence / Type", "TA-Therm")
-        new_dn = ca3.selectbox("Taille (DN)", list(("DN15", "DN20", "DN25", "DN32", "DN40", "DN50")))
-        new_kvs = ca4.number_input("Kvs Catalogue", 0.10, 100.0, 1.50, 0.05)
-        if st.button("Enregistrer l'accessoire dans le catalogue"):
-            nom_complet = f"{new_marque} - {new_modele} {new_dn} (Kvs {new_kvs:.2f})"
-            st.session_state.custom_acc[nom_complet] = {"marque": new_marque, "dn": new_dn, "kvs": new_kvs}
-            st.success(f"Accessoire ajouté : {nom_complet}")
+    # Paramètres globaux + Ajout accessoire catalogue sur une barre compacte
+    c1, c2, c3, c4, c5 = st.columns(list((1, 1, 1, 1.2, 1.3)))
+    t_dep = c1.number_input("T° Départ (°C)", 55.0, 70.0, 60.0, 1.0)
+    t_ret = c2.number_input("T° Retour (°C)", 50.0, 60.0, 52.0, 0.5)
+    t_amb = c3.number_input("T° Ambiante (°C)", 5.0, 35.0, 18.0, 1.0)
+    isol = c4.selectbox("Isolation (DTU 45.2)", list(("Classe 2", "Classe 3", "Classe 4")))
+    with c5:
+        st.write("")
+        if st.button("➕ Ajouter une boucle sur le schéma", type="primary", use_container_width=True):
+            num = len(st.session_state.boucles_data) + 1
+            st.session_state.boucles_data.append({"nom": f"Colonne {num}", "l_a": 35.0, "d_a": 20.0, "l_r": 35.0, "d_r": 14.0, "vanne": "IMI TA - TA-Therm DN15 (Kvs 1.10)"})
+            st.rerun()
 
     tous_acc = dict(CATALOGUE_ACCESSOIRES)
     tous_acc.update(st.session_state.custom_acc)
     liste_acc = list(tous_acc.keys())
 
-    c1, c2, c3, c4 = st.columns(4)
-    t_dep = c1.number_input("T° Départ (°C)", 55.0, 70.0, 60.0, 1.0)
-    t_ret = c2.number_input("T° Min Retour (°C)", 50.0, 60.0, 52.0, 0.5)
-    t_amb = c3.number_input("T° Ambiante (°C)", 5.0, 35.0, 18.0, 1.0)
-    isol = c4.selectbox("Isolation (DTU 45.2)", list(("Classe 2", "Classe 3", "Classe 4")))
-    
     coeff_k = {"Classe 2": 0.25, "Classe 3": 0.20, "Classe 4": 0.15}[isol]
     dt_amb = ((t_dep + t_ret) / 2) - t_amb
     dt_boucle = max(t_dep - t_ret, 1.0)
 
-    # --- TABLEAU 1 : LES BOUCLES ---
-    st.subheader("1. Renseignement des Boucles / Colonnes")
-    df_boucles_init = pd.DataFrame({
-        "Boucle": list(("Colonne 1", "Colonne 2", "Colonne 3")),
-        "Long. Aller (m)": list((25.0, 40.0, 55.0)),
-        "Diam. Int. Aller (mm)": list((20.0, 26.0, 26.0)),
-        "Long. Retour (m)": list((25.0, 40.0, 55.0)),
-        "Diam. Int. Retour (mm)": list((14.0, 16.0, 16.0)),
-        "Organe Équilibrage": list((liste_acc[0], liste_acc[5], liste_acc[9]))
-    })
-    df_b_edit = st.data_editor(
-        df_boucles_init,
-        num_rows="dynamic",
-        use_container_width=True,
-        key="tab_boucles",
-        column_config={"Organe Équilibrage": st.column_config.SelectboxColumn("Organe d'équilibrage (Pied de colonne)", options=liste_acc, required=True)}
-    )
-
-    # --- TABLEAU 2 : LES ACCESSOIRES DU RÉSEAU (À PART) ---
-    st.subheader("2. Accessoires du Circuit (Catalogue ou Manuel)")
-    col_acc1, col_acc2 = st.columns(2)
-    with col_acc1:
-        st.markdown("**A. Accessoires issus du catalogue (IMI, Oventrop, Caleffi...)**")
-        df_acc_cat_init = pd.DataFrame({
-            "Accessoire Catalogue": list((liste_acc[12], liste_acc[14])),
-            "Quantité": list((1, 2))
-        })
-        df_a_cat_edit = st.data_editor(
-            df_acc_cat_init,
-            num_rows="dynamic",
-            use_container_width=True,
-            key="tab_acc_cat",
-            column_config={"Accessoire Catalogue": st.column_config.SelectboxColumn("Accessoire", options=liste_acc, required=True)}
-        )
-    with col_acc2:
-        st.markdown("**B. Accessoires saisis manuellement (Kvs libre)**")
-        df_acc_man_init = pd.DataFrame({
-            "Désignation": list(("Clapet thermique chaufferie",)),
-            "Kvs": list((4.50,)),
-            "Quantité": list((1,))
-        })
-        df_a_man_edit = st.data_editor(
-            df_acc_man_init,
-            num_rows="dynamic",
-            use_container_width=True,
-            key="tab_acc_man"
-        )
-
-    # --- CALCULS BOUCLES ---
-    lignes_b = list()
-    for _, row in df_b_edit.iterrows():
-        if pd.isna(row["Long. Aller (m)"]) or pd.isna(row["Diam. Int. Aller (mm)"]) or pd.isna(row["Long. Retour (m)"]) or pd.isna(row["Diam. Int. Retour (mm)"]):
-            continue
-        l_a, d_a = float(row["Long. Aller (m)"]), float(row["Diam. Int. Aller (mm)"])
-        l_r, d_r = float(row["Long. Retour (m)"]), float(row["Diam. Int. Retour (mm)"])
-        if d_a <= 0 or d_r <= 0:
-            continue
-        nom_b = str(row["Boucle"]) if not pd.isna(row["Boucle"]) else "Colonne"
-        vanne_nom = row["Organe Équilibrage"] if (not pd.isna(row["Organe Équilibrage"]) and row["Organe Équilibrage"] in tous_acc) else liste_acc[0]
-        kvs_v = tous_acc[vanne_nom]["kvs"]
-
-        pertes = (l_a + l_r) * coeff_k * dt_amb
+    # --- CALCULS EN DIRECT POUR LE SYNOPTIQUE ---
+    lignes_calc = list()
+    for b in st.session_state.boucles_data:
+        v_nom = b["vanne"] if b["vanne"] in tous_acc else liste_acc[0]
+        kvs_v = tous_acc[v_nom]["kvs"]
+        pertes = (b["l_a"] + b["l_r"]) * coeff_k * dt_amb
         q_lh = pertes / (1.163 * dt_boucle)
         q_m3h = q_lh / 1000.0
         q_m3s = q_m3h / 3600.0
-
-        v_r = q_m3s / (math.pi * ((d_r / 1000) / 2)**2)
-        j_a = (0.015 * ((q_m3s / (math.pi * ((d_a / 1000) / 2)**2))**2) / (2 * 9.81 * (d_a / 1000))) * 1000
-        j_r = (0.015 * (v_r**2) / (2 * 9.81 * (d_r / 1000))) * 1000
-        dp_res = ((j_a * l_a + j_r * l_r) / 1000) * 1.25
+        v_r = q_m3s / (math.pi * ((b["d_r"] / 1000) / 2)**2)
+        j_a = (0.015 * ((q_m3s / (math.pi * ((b["d_a"] / 1000) / 2)**2))**2) / (2 * 9.81 * (b["d_a"] / 1000))) * 1000
+        j_r = (0.015 * (v_r**2) / (2 * 9.81 * (b["d_r"] / 1000))) * 1000
+        dp_res = ((j_a * b["l_a"] + j_r * b["l_r"]) / 1000) * 1.25
         dp_min_v = ((q_m3h / kvs_v)**2) / 0.0981
-        dp_branche_tot = dp_res + max(dp_min_v, 0.30 * dp_res, 0.15)
+        dp_tot = dp_res + max(dp_min_v, 0.30 * dp_res, 0.15)
+        lignes_calc.append({"nom": b["nom"], "pertes": pertes, "q_lh": q_lh, "q_m3h": q_m3h, "v_r": v_r, "dp_res": dp_res, "dp_min_v": dp_min_v, "dp_tot": dp_tot, "vanne": v_nom, "kvs": kvs_v})
 
-        lignes_b.append({"boucle": nom_b, "pertes": pertes, "q_lh": q_lh, "q_m3h": q_m3h, "v_r": v_r, "dp_res": dp_res, "dp_min_v": dp_min_v, "dp_branche_tot": dp_branche_tot, "vanne": vanne_nom, "kvs": kvs_v})
+    idx_defav = max(range(len(lignes_calc)), key=lambda i: lignes_calc[i]["dp_tot"])
+    hmt_branches_max = lignes_calc[idx_defav]["dp_tot"]
+    q_tot_lh = sum(x["q_lh"] for x in lignes_calc)
+    q_tot_m3h = q_tot_lh / 1000.0
 
-    if not lignes_b:
-        st.warning("Renseignez au moins une colonne valide dans le tableau 1 pour afficher le schéma.")
-    else:
-        q_tot_lh = sum(x["q_lh"] for x in lignes_b)
-        q_tot_m3h = q_tot_lh / 1000.0
+    for x in lignes_calc:
+        dp_cible_v = max(hmt_branches_max - x["dp_res"], x["dp_min_v"])
+        x["kv_req"] = x["q_m3h"] / math.sqrt(dp_cible_v * 0.0981)
+        x["ouv"] = min(100.0, round((x["kv_req"] / x["kvs"]) * 100, 0))
 
-        # --- CALCULS ACCESSOIRES (Catalogue + Manuel) ---
-        lignes_a = list()
-        dp_acc_total_mce = 0.0
-        for _, ra in df_a_cat_edit.iterrows():
-            if pd.isna(ra["Accessoire Catalogue"]) or pd.isna(ra["Quantité"]) or ra["Accessoire Catalogue"] not in tous_acc:
-                continue
-            qte = int(ra["Quantité"])
-            if qte <= 0:
-                continue
-            acc_nom = ra["Accessoire Catalogue"]
-            kvs_a = tous_acc[acc_nom]["kvs"]
-            dp_tot_ligne = (((q_tot_m3h / kvs_a)**2) / 0.0981) * qte
-            dp_acc_total_mce += dp_tot_ligne
-            lignes_a.append({"Source": "Catalogue", "Accessoire": acc_nom, "Quantité": qte, "Kvs": kvs_a, "PdC (mCE)": round(dp_tot_ligne, 3)})
+    # --- 1. AFFICHAGE DU SYNOPTIQUE VECTORIEL ---
+    svg_html = generer_svg_synoptique(lignes_calc, idx_defav, q_tot_lh, hmt_branches_max)
+    st.markdown(svg_html, unsafe_allow_html=True)
 
-        for _, rm in df_a_man_edit.iterrows():
-            if pd.isna(rm["Kvs"]) or pd.isna(rm["Quantité"]) or float(rm["Kvs"]) <= 0 or int(rm["Quantité"]) <= 0:
-                continue
-            qte = int(rm["Quantité"])
-            kvs_m = float(rm["Kvs"])
-            nom_m = str(rm["Désignation"]) if not pd.isna(rm["Désignation"]) else "Accessoire manuel"
-            dp_tot_ligne = (((q_tot_m3h / kvs_m)**2) / 0.0981) * qte
-            dp_acc_total_mce += dp_tot_ligne
-            lignes_a.append({"Source": "Manuel", "Accessoire": nom_m, "Quantité": qte, "Kvs": kvs_m, "PdC (mCE)": round(dp_tot_ligne, 3)})
+    # --- 2. FICHES DE SAISIE DIRECTE SOUS CHAQUE COLONNE DU SYNOPTIQUE ---
+    st.caption("Modifiez directement chaque colonne ci-dessous (le synoptique ci-dessus se met à jour instantanément) :")
+    cols_ui = st.columns(len(st.session_state.boucles_data))
+    a_supprimer = None
+    for i, col_box in enumerate(cols_ui):
+        with col_box:
+            with st.container(border=True):
+                h_col1, h_col2 = st.columns(list((4, 1)))
+                st.session_state.boucles_data[i]["nom"] = h_col1.text_input("Nom", value=st.session_state.boucles_data[i]["nom"], key=f"nom_{i}", label_visibility="collapsed")
+                if len(st.session_state.boucles_data) > 1:
+                    if h_col2.button("🗑️", key=f"del_{i}", help="Supprimer cette boucle"):
+                        a_supprimer = i
 
-        boucle_defav_obj = max(lignes_b, key=lambda x: x["dp_branche_tot"])
-        boucle_defav_nom = boucle_defav_obj["boucle"]
-        hmt_branches_max = boucle_defav_obj["dp_branche_tot"]
-        hmt_pompe_mce = hmt_branches_max + dp_acc_total_mce
+                sc1, sc2 = st.columns(2)
+                st.session_state.boucles_data[i]["l_a"] = sc1.number_input("L. Aller (m)", 1.0, 500.0, float(st.session_state.boucles_data[i]["l_a"]), 1.0, key=f"la_{i}")
+                st.session_state.boucles_data[i]["d_a"] = sc2.number_input("Ø Aller (mm)", 10.0, 150.0, float(st.session_state.boucles_data[i]["d_a"]), 1.0, key=f"da_{i}")
+                st.session_state.boucles_data[i]["l_r"] = sc1.number_input("L. Retour (m)", 1.0, 500.0, float(st.session_state.boucles_data[i]["l_r"]), 1.0, key=f"lr_{i}")
+                st.session_state.boucles_data[i]["d_r"] = sc2.number_input("Ø Retour (mm)", 10.0, 150.0, float(st.session_state.boucles_data[i]["d_r"]), 1.0, key=f"dr_{i}")
 
-        res_table = list()
-        for x in lignes_b:
-            dp_cible_v = max(hmt_branches_max - x["dp_res"], x["dp_min_v"])
-            kv_req = x["q_m3h"] / math.sqrt(dp_cible_v * 0.0981)
-            x["kv_req"] = kv_req
-            autorite = dp_cible_v / (dp_cible_v + x["dp_res"])
-            ouv_pct = min(100.0, round((kv_req / x["kvs"]) * 100, 0))
-            statut = "✅ OK" if (0.20 <= x["v_r"] <= 0.50 and kv_req <= x["kvs"]) else ("🚨 Kvs trop petit" if kv_req > x["kvs"] else "⚠️ Vitesse")
-            res_table.append({
-                "Boucle": x["boucle"],
-                "Débit (L/h)": round(x["q_lh"], 1),
-                "V. Retour (m/s)": round(x["v_r"], 2),
-                "PdC Rés. (mCE)": round(x["dp_res"], 2),
-                "Organe Équilibrage": x["vanne"],
-                "Kv Requis": round(kv_req, 2),
-                "Ouverture": f"{ouv_pct:.0f} %",
-                "Autorité": round(autorite, 2),
-                "Statut": statut
-            })
+                idx_v = liste_acc.index(st.session_state.boucles_data[i]["vanne"]) if st.session_state.boucles_data[i]["vanne"] in liste_acc else 0
+                st.session_state.boucles_data[i]["vanne"] = st.selectbox("Organe d'équilibrage", liste_acc, index=idx_v, key=f"van_{i}")
 
-        # --- AFFICHAGE DU SCHÉMA DE PRINCIPE EN TEMPS RÉEL ---
-        st.divider()
-        st.subheader("3. Schéma de Principe Dynamique du Réseau de Bouclage")
-        fig_schema = dessiner_schema_bouclage(lignes_b, boucle_defav_nom, q_tot_lh, hmt_pompe_mce)
-        st.pyplot(fig_schema, use_container_width=True)
+                calc = lignes_calc[i]
+                badge_v = "✅" if 0.20 <= calc["v_r"] <= 0.50 else "⚠️"
+                st.markdown(f"**Réglage :** `Kv = {calc['kv_req']:.2f}` ({calc['ouv']:.0f}%) | {badge_v} `v = {calc['v_r']:.2f} m/s`")
 
-        # --- SYNTHÈSE & TABLEAUX ---
-        st.subheader("4. Dimensionnement Pompe & Réglages")
-        st.error(f"🎯 **Boucle la plus défavorisée :** **{boucle_defav_nom}** (PdC réseau = {boucle_defav_obj['dp_res']:.2f} mCE | PdC avec vanne = {hmt_branches_max:.2f} mCE)")
+    if a_supprimer is not None:
+        st.session_state.boucles_data.pop(a_supprimer)
+        st.rerun()
 
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Débit Pompe ECS", f"{q_tot_lh:.1f} L/h", delta=f"{q_tot_m3h:.2f} m³/h", delta_color="off")
-        m2.metric("HMT Pompe Totale", f"{hmt_pompe_mce:.2f} mCE", delta=f"{hmt_pompe_mce * 9.81:.1f} kPa", delta_color="off")
-        m3.metric("Dont PdC Accessoires", f"{dp_acc_total_mce:.2f} mCE")
-        m4.metric("Pertes Thermiques", f"{sum(x['pertes'] for x in lignes_b):.0f} W")
+    # --- 3. ACCESSOIRES DU CIRCUIT (CATALOGUE + MANUEL) & POMPE ---
+    st.divider()
+    with st.expander("➕ Créer un nouvel accessoire dans le catalogue (IMI, Oventrop, Caleffi...)"):
+        ca1, ca2, ca3, ca4 = st.columns(4)
+        new_marque = ca1.text_input("Marque", "IMI TA")
+        new_modele = ca2.text_input("Référence", "TA-Therm")
+        new_dn = ca3.selectbox("Taille (DN)", list(("DN15", "DN20", "DN25", "DN32", "DN40")))
+        new_kvs = ca4.number_input("Kvs Catalogue", 0.10, 100.0, 1.50, 0.05)
+        if st.button("Enregistrer dans le catalogue"):
+            nom_complet = f"{new_marque} - {new_modele} {new_dn} (Kvs {new_kvs:.2f})"
+            st.session_state.custom_acc[nom_complet] = {"marque": new_marque, "dn": new_dn, "kvs": new_kvs}
+            st.rerun()
 
-        st.dataframe(pd.DataFrame(res_table), hide_index=True, use_container_width=True)
-        if lignes_a:
-            st.markdown("**Récapitulatif des accessoires du réseau :**")
-            st.dataframe(pd.DataFrame(lignes_a), hide_index=True, use_container_width=True)
+    st.subheader("Accessoires Communs du Réseau (Clapets, Compteurs, Vannes)")
+    col_a1, col_a2 = st.columns(2)
+    with col_a1:
+        st.markdown("**Catalogue (IMI, Oventrop, Caleffi)**")
+        df_acc_cat = st.data_editor(
+            pd.DataFrame({"Accessoire": list((liste_acc[12], liste_acc[14])), "Qté": list((1, 2))}),
+            num_rows="dynamic", use_container_width=True, key="cat_acc_ed",
+            column_config={"Accessoire": st.column_config.SelectboxColumn("Accessoire", options=liste_acc, required=True)}
+        )
+    with col_a2:
+        st.markdown("**Saisie Manuelle (Kvs libre)**")
+        df_acc_man = st.data_editor(
+            pd.DataFrame({"Désignation": list(("Clapet thermique",)), "Kvs": list((4.50,)), "Qté": list((1,))}),
+            num_rows="dynamic", use_container_width=True, key="man_acc_ed"
+        )
+
+    dp_acc_tot = 0.0
+    for _, ra in df_acc_cat.iterrows():
+        if not pd.isna(ra["Accessoire"]) and not pd.isna(ra["Qté"]) and ra["Accessoire"] in tous_acc and int(ra["Qté"]) > 0:
+            dp_acc_tot += (((q_tot_m3h / tous_acc[ra["Accessoire"]]["kvs"])**2) / 0.0981) * int(ra["Qté"])
+    for _, rm in df_acc_man.iterrows():
+        if not pd.isna(rm["Kvs"]) and not pd.isna(rm["Qté"]) and float(rm["Kvs"]) > 0 and int(rm["Qté"]) > 0:
+            dp_acc_tot += (((q_tot_m3h / float(rm["Kvs"]))**2) / 0.0981) * int(rm["Qté"])
+
+    hmt_pompe_finale = hmt_branches_max + dp_acc_tot
+    st.error(f"🎯 **Boucle la plus défavorisée :** **{lignes_calc[idx_defav]['nom']}**  |  **Pompe de bouclage ECS :** Débit = **{q_tot_lh:.1f} L/h** ({q_tot_m3h:.2f} m³/h) — HMT totale = **{hmt_pompe_finale:.2f} mCE** (dont {dp_acc_tot:.2f} mCE d'accessoires)")
 elif menu == "🔊 Étude Acoustique":
     st.header("🔊 Étude Acoustique Aéraulique (NRA / NF S 31-080)")
     octaves = list(("63 Hz", "125 Hz", "250 Hz", "500 Hz", "1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz"))
