@@ -442,7 +442,7 @@ for i, col_box in enumerate(cols_ui):
             calc = lignes_calc[i]
             badge_v = "✅" if 0.20 <= calc["v_r"] <= 0.50 else "⚠️"
             st.info(f"**Débit :** `{calc['q_lh']:.1f} L/h` | **PdC :** `{calc['dp_res']:.2f} mCE`\n\n**Kv :** `{calc['kv_req']:.2f}` ({calc['ouv']:.0f}%) | {badge_v} `v={calc['v_r']:.2f} m/s`")
-
+if a_supprimer is not None:
     st.session_state.boucles.pop(a_supprimer)
     st.rerun()
 st.error(f"🎯 **Boucle la plus défavorisée :** **{lignes_calc[idx_defav]['nom']}**  |  **Pompe ECS :** Débit = **{q_tot_lh:.1f} L/h** ({q_tot_m3h:.2f} m³/h) — HMT de base = **{hmt_base_sans_acc:.2f} mCE**")
