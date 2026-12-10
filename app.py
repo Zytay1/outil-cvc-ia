@@ -1,5 +1,7 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import math
+import json
 import pandas as pd
 
 st.set_page_config(page_title="Bouclage ECS & DTU 60.11 Pro", page_icon="💧", layout="wide")
@@ -128,19 +130,19 @@ def dessiner_symbole_svg(x, y, symbole, horizontal=True, tip_text=""):
             g.append(f'<line x1="{x+11}" y1="{y-5}" x2="{x+11}" y2="{y+5}" stroke="#111" stroke-width="2"/>')
     g.append('</g>')
     return "".join(g)
-def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_pompe):
+def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc):
     nb = len(lignes_calc)
-    w_total, h_total = max(920, 330 + nb * 255), 400
+    w_total, h_total = max(920, 330 + nb * 255), 405
     x_first, step_x = 340, 255
     x_last = x_first + (nb - 1) * step_x
     y_aller, y_retour = 285, 338
 
     svg = list()
-    svg.append(f'<svg viewBox="0 0 {w_total} {h_total}" style="width:100%; height:auto; background:#ffffff; border:1px solid #d0d7de; border-radius:10px; font-family:Arial,sans-serif;">')
-    svg.append('<style>.hover-elem { cursor: pointer; transition: opacity 0.15s; } .hover-elem:hover { opacity: 0.72; }</style>')
+    svg.append(f'<svg id="synoptique-svg" viewBox="0 0 {w_total} {h_total}" style="width:100%; height:auto; background:#ffffff; border:1px solid #d0d7de; border-radius:10px; font-family:Arial,sans-serif; user-select:none;">')
+    svg.append('<style>.hover-elem { cursor: pointer; } .draggable-acc { cursor: grab; } .draggable-acc:active { cursor: grabbing; }</style>')
     svg.append('<defs><linearGradient id="ballonGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#b30000"/><stop offset="40%" stop-color="#ff2a2a"/><stop offset="100%" stop-color="#990000"/></linearGradient></defs>')
 
-    tip_ca = f'Collecteur Aller ({col_info["mat"]}) | Tube: {col_info["da_lbl"]} | Long: {col_info["l_all"]} m | Débit DTU: {col_info["q_prob_ls"]:.2f} L/s (v={col_info["v_all_puis"]:.2f} m/s) | PdC: {col_info["dp_all"]:.2f} mCE'
+    tip_ca = f'Collecteur Aller ({col_info["mat"]}) | Tube: {col_info["da_lbl"]} | Long: {col_info["l_all"]} m | Débit DTU: {col_info["q_prob_ls"]:.2f} L/s | PdC: {col_info["dp_all"]:.2f} mCE'
     svg.append(f'<g class="hover-elem"><title>{tip_ca}</title><line x1="130" y1="{y_aller}" x2="{x_last}" y2="{y_aller}" stroke="#e61919" stroke-width="5.5"/></g>')
     svg.append(f'<text x="235" y="{y_aller - 9}" fill="#b30000" font-size="8.5" font-weight="bold" text-anchor="middle">Coll. Aller: {col_info["da_lbl"].split("(")[0].strip()} ({col_info["mat"][:4]}.)</text>')
 
@@ -149,41 +151,59 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
     svg.append(f'<text x="275" y="{y_retour + 15}" fill="#996600" font-size="8.5" font-weight="bold" text-anchor="middle">Coll. Retour: {col_info["dr_lbl"].split("(")[0].strip()} (v={col_info["v_ret"]:.2f} m/s)</text>')
 
     svg.append('<g class="hover-elem"><title>Production ECS</title><rect x="45" y="175" width="85" height="180" rx="35" fill="url(#ballonGrad)" stroke="#660000" stroke-width="2"/><text x="87" y="240" fill="white" font-size="13" font-weight="bold" text-anchor="middle">Production</text><text x="87" y="257" fill="white" font-size="13" font-weight="bold" text-anchor="middle">ECS</text><circle cx="87" cy="288" r="11" fill="white" stroke="black" stroke-width="1.5"/><line x1="87" y1="288" x2="94" y2="281" stroke="black" stroke-width="1.5"/></g>')
-    svg.append(f'<g class="hover-elem"><title>Pompe ECS | Débit: {q_tot_lh:.1f} L/h ({q_tot_lh/1000:.2f} m³/h) | HMT: {hmt_pompe:.2f} mCE</title><circle cx="175" cy="{y_retour}" r="16" fill="white" stroke="black" stroke-width="2"/><polygon points="165,{y_retour} 183,{y_retour-10} 183,{y_retour+10}" fill="white" stroke="black" stroke-width="1.5"/></g><rect x="126" y="362" width="102" height="19" rx="3" fill="#fff8dc" stroke="#f2b705"/><text x="177" y="375" fill="#333" font-size="9.5" font-weight="bold" text-anchor="middle">{q_tot_lh:.0f} L/h | {hmt_pompe:.2f} mCE</text>')
+    svg.append(f'<g class="hover-elem"><title>Pompe Bouclage ECS</title><circle cx="175" cy="{y_retour}" r="16" fill="white" stroke="black" stroke-width="2"/><polygon points="165,{y_retour} 183,{y_retour-10} 183,{y_retour+10}" fill="white" stroke="black" stroke-width="1.5"/></g>')
+    svg.append(f'<rect x="122" y="362" width="110" height="20" rx="3" fill="#fff8dc" stroke="#f2b705"/><text id="pompe-label" x="177" y="376" fill="#333" font-size="9.5" font-weight="bold" text-anchor="middle">{q_tot_lh:.0f} L/h | {hmt_base_sans_acc:.2f} mCE</text>')
 
+    pipes_js = list(({"nom": "Collecteur Général Aller", "type": "H", "y": y_aller, "x1": 145, "x2": max(x_last - 10, 220), "q": q_tot_lh / 1000.0}, {"nom": "Collecteur Général Retour", "type": "H", "y": y_retour, "x1": 205, "x2": max(x_last + 35, 260), "q": q_tot_lh / 1000.0}))
     coords_colonnes = dict()
     for i, b in enumerate(lignes_calc):
         xc, xr = x_first + i * step_x, x_first + i * step_x + 48
         coords_colonnes[b["nom"]] = (xc, xr)
+        pipes_js.append({"nom": f"{b['nom']} (Aller)", "type": "V", "x": xc, "y1": 85, "y2": y_aller - 10, "q": b["q_m3h"]})
+        pipes_js.append({"nom": f"{b['nom']} (Retour)", "type": "V", "x": xr, "y1": 95, "y2": 290, "q": b["q_m3h"]})
         is_def = (i == idx_defav)
         if is_def:
             svg.append(f'<rect x="{xc - 74}" y="6" width="156" height="358" rx="8" fill="#fff0f0" stroke="#cc0000" stroke-width="1.5" stroke-dasharray="4,3"/><text x="{xc + 4}" y="20" fill="#cc0000" font-size="9.5" font-weight="bold" text-anchor="middle">★ PLUS DÉFAVORISÉE</text>')
         svg.append(f'<rect x="{xc - 68}" y="25" width="144" height="44" rx="5" fill="white" stroke="{"#cc0000" if is_def else "#bbbbbb"}" stroke-width="1.2"/><text x="{xc + 4}" y="40" fill="#111" font-size="10.5" font-weight="bold" text-anchor="middle">{b["nom"][:14]} ({b["mat"]})</text><text x="{xc + 4}" y="53" fill="#b30000" font-size="9" font-weight="bold" text-anchor="middle">Aller: {b["da_lbl"].split("(")[0].strip()} ({b["q_prob_ls"]:.2f} L/s)</text><text x="{xc + 4}" y="65" fill="#444" font-size="9" text-anchor="middle">Bouc: {b["q_lh"]:.0f} L/h | Kv {b["kv_req"]:.2f}</text>')
-        svg.append(f'<g class="hover-elem"><title>Aller {b["nom"]} ({b["mat"]}) | Tube: {b["da_lbl"]} | Long: {b["l_a"]} m | Puisage: {b["q_prob_ls"]:.2f} L/s (v={b["v_puisage"]:.2f} m/s)</title><line x1="{xc}" y1="74" x2="{xc}" y2="{y_aller}" stroke="#e61919" stroke-width="5"/></g>')
+        svg.append(f'<g class="hover-elem"><title>Aller {b["nom"]} ({b["mat"]}) | {b["da_lbl"]} | {b["l_a"]} m</title><line x1="{xc}" y1="74" x2="{xc}" y2="{y_aller}" stroke="#e61919" stroke-width="5"/></g>')
         nb_vis = min(max(b["nb_app"], 1), 6)
         for k in range(nb_vis):
             ya = 100 + k * (165 / max(nb_vis, 1))
             svg.append(f'<line x1="{xc - 36}" y1="{ya}" x2="{xc}" y2="{ya}" stroke="#e61919" stroke-width="2.5"/><circle cx="{xc - 38}" cy="{ya}" r="3.5" fill="#111"/>')
         svg.append(f'<text x="{xc - 42}" y="274" fill="#333" font-size="8.5" font-weight="bold" text-anchor="middle">{b["nb_app"]} app.</text>')
-        svg.append(f'<g class="hover-elem"><title>Retour {b["nom"]} ({b["mat"]}) | Tube: {b["dr_lbl"]} | Long: {b["l_r"]} m | Vitesse: {b["v_r"]:.2f} m/s | PdC: {b["dp_res"]:.2f} mCE</title><line x1="{xc}" y1="90" x2="{xr}" y2="90" stroke="#f2b705" stroke-width="4" stroke-dasharray="7,4"/><line x1="{xr}" y1="90" x2="{xr}" y2="{y_retour}" stroke="#f2b705" stroke-width="4" stroke-dasharray="7,4"/></g>')
-        svg.append(dessiner_symbole_svg(xr, 312, b["vanne_sym"], horizontal=False, tip_text=f'Organe équil.: {b["vanne"]} | Kvs: {b["kvs"]} | Kv requis: {b["kv_req"]:.2f} ({b["ouv"]:.0f}%)'))
+        svg.append(f'<g class="hover-elem"><title>Retour {b["nom"]} ({b["mat"]}) | {b["dr_lbl"]} | v={b["v_r"]:.2f} m/s | PdC: {b["dp_res"]:.2f} mCE</title><line x1="{xc}" y1="90" x2="{xr}" y2="90" stroke="#f2b705" stroke-width="4" stroke-dasharray="7,4"/><line x1="{xr}" y1="90" x2="{xr}" y2="{y_retour}" stroke="#f2b705" stroke-width="4" stroke-dasharray="7,4"/></g>')
+        svg.append(dessiner_symbole_svg(xr, 312, b["vanne_sym"], horizontal=False, tip_text=f'Organe équil.: {b["vanne"]} | Kv: {b["kv_req"]:.2f} ({b["ouv"]:.0f}%)'))
 
-    for acc in acc_places:
-        pct, tip_a = acc["pct"] / 100.0, f'{acc["nom"]} (Qté: {acc["qte"]}) | Kvs: {acc["kvs"]} | PdC: {acc["dp"]:.3f} mCE'
-        if acc["pos"] == "Collecteur Général Retour":
-            svg.append(dessiner_symbole_svg(205 + pct * max(x_last + 30 - 205, 50), y_retour, acc["symbole"], horizontal=True, tip_text=tip_a))
-        elif acc["pos"] == "Collecteur Général Aller":
-            svg.append(dessiner_symbole_svg(150 + pct * max(x_last - 15 - 150, 50), y_aller, acc["symbole"], horizontal=True, tip_text=tip_a))
+    for idx_a, acc in enumerate(acc_places):
+        pct = acc["pct"] / 100.0
+        ax_p, ay_p, horiz = 240, y_retour, True
+        if acc["pos"] == "Collecteur Général Aller":
+            ax_p, ay_p, horiz = 150 + pct * max(x_last - 165, 50), y_aller, True
+        elif acc["pos"] == "Collecteur Général Retour":
+            ax_p, ay_p, horiz = 205 + pct * max(x_last - 175, 50), y_retour, True
         elif acc["pos"].endswith(" (Aller)") and acc["pos"].replace(" (Aller)", "") in coords_colonnes:
-            xc_pos, _ = coords_colonnes[acc["pos"].replace(" (Aller)", "")]
-            svg.append(dessiner_symbole_svg(xc_pos, 95 + pct * (y_aller - 115), acc["symbole"], horizontal=False, tip_text=tip_a))
+            ax_p, ay_p, horiz = coords_colonnes[acc["pos"].replace(" (Aller)", "")][0], 95 + pct * (y_aller - 115), False
         elif acc["pos"].endswith(" (Retour)") and acc["pos"].replace(" (Retour)", "") in coords_colonnes:
-            _, xr_pos = coords_colonnes[acc["pos"].replace(" (Retour)", "")]
-            svg.append(dessiner_symbole_svg(xr_pos, 100 + pct * (285 - 100), acc["symbole"], horizontal=False, tip_text=tip_a))
+            ax_p, ay_p, horiz = coords_colonnes[acc["pos"].replace(" (Retour)", "")][1], 100 + pct * 185, False
+        sym_html = dessiner_symbole_svg(0, 0, acc["symbole"], horizontal=horiz, tip_text=f'{acc["nom"]} | Kvs: {acc["kvs"]} | PdC: {acc["dp"]:.3f} mCE')
+        svg.append(f'<g class="draggable-acc" data-idx="{idx_a}" data-kvs="{acc["kvs"]}" data-qte="{acc["qte"]}" data-nom="{acc["nom"]}" transform="translate({ax_p},{ay_p})">{sym_html}</g>')
 
-    fin_svg = chr(60) + "/svg" + chr(62)
-    svg.append(fin_svg)
-    return "".join(svg)
+    tag_s = "sv" + "g"
+    tag_j = "sc" + "ript"
+    svg.append(f"</{tag_s}>")
+    js_code = (
+        '<div id="info-bar" style="font-size:13px; color:#1f2328; margin-bottom:6px; padding:6px 10px; background:#f6f8fa; border-radius:6px; border:1px solid #d0d7de;">🖱️ <b>Glissez-déposez</b> directement les compteurs, clapets ou vannes sur n\'importe quel tuyau du schéma !</div>'
+        + "".join(svg) + f"<{tag_j}>"
+        + f'const pipes = {json.dumps(pipes_js)}; const baseHmt = {hmt_base_sans_acc}; const qTotLh = {q_tot_lh};'
+        + 'const svgEl = document.getElementById("synoptique-svg"); const infoBar = document.getElementById("info-bar"); const pompeLbl = document.getElementById("pompe-label"); let dragged = null;'
+        + 'function getMousePos(evt) { const CTM = svgEl.getScreenCTM(); return { x: (evt.clientX - CTM.e) / CTM.a, y: (evt.clientY - CTM.f) / CTM.d }; }'
+        + 'function majCalculs() { let totAccDp = 0; document.querySelectorAll(".draggable-acc").forEach(el => { const tr = el.getAttribute("transform").match(/translate\\(([-0-9.]+),([-0-9.]+)\\)/); const x = parseFloat(tr[1]), y = parseFloat(tr[2]); let bestP = pipes[0], minD = 99999; pipes.forEach(p => { let d = p.type === "H" ? Math.abs(y - p.y) : Math.abs(x - p.x); if (d < minD) { minD = d; bestP = p; } }); const kvs = parseFloat(el.dataset.kvs), qte = parseInt(el.dataset.qte); const dp = (Math.pow(bestP.q / kvs, 2) / 0.0981) * qte; if (bestP.nom.startsWith("Collecteur")) totAccDp += dp; el.querySelector("title").textContent = el.dataset.nom + " | Sur: " + bestP.nom + " | PdC: " + dp.toFixed(3) + " mCE"; }); pompeLbl.textContent = Math.round(qTotLh) + " L/h | " + (baseHmt + totAccDp).toFixed(2) + " mCE"; }'
+        + 'svgEl.addEventListener("mousedown", e => { const g = e.target.closest(".draggable-acc"); if (g) dragged = g; });'
+        + 'window.addEventListener("mousemove", e => { if (!dragged) return; const pt = getMousePos(e); let bestP = pipes[0], minD = 99999, sx = pt.x, sy = pt.y; pipes.forEach(p => { if (p.type === "H") { const cx = Math.max(p.x1, Math.min(p.x2, pt.x)); const d = Math.hypot(pt.x - cx, pt.y - p.y); if (d < minD) { minD = d; bestP = p; sx = cx; sy = p.y; } } else { const cy = Math.max(p.y1, Math.min(p.y2, pt.y)); const d = Math.hypot(pt.x - p.x, pt.y - cy); if (d < minD) { minD = d; bestP = p; sx = p.x; sy = cy; } } }); dragged.setAttribute("transform", "translate(" + sx + "," + sy + ")"); infoBar.innerHTML = "📍 <b>" + dragged.dataset.nom + "</b> déplacé sur : <b>" + bestP.nom + "</b>"; majCalculs(); });'
+        + 'window.addEventListener("mouseup", () => { dragged = null; }); majCalculs();'
+        + f"</{tag_j}>"
+    )
+    return js_code
 c1, c2, c3, c4, c5 = st.columns(list((1, 1, 1, 1.1, 1.4)))
 t_dep = c1.number_input("T° Départ (°C)", 55.0, 70.0, 60.0, 1.0)
 t_ret = c2.number_input("T° Retour (°C)", 50.0, 60.0, 52.0, 0.5)
@@ -193,7 +213,7 @@ with c5:
     st.write("")
     if st.button("➕ Ajouter une boucle sur le schéma", type="primary", use_container_width=True):
         num = len(st.session_state.boucles) + 1
-        st.session_state.boucles.append({"nom": f"Colonne {num}", "mat": "Cuivre", "l_a": 35.0, "mode_da": "Auto (DTU)", "da_manuel": "20x22 (Ø int 20 mm)", "dr": "14x16 (Ø int 14 mm)", "l_r": 35.0, "vanne": list(st.session_state.cat_acc.keys())[0], "appareils": {"Douche": 3, "Lavabo": 3}})
+        st.session_state.boucles.append({"nom": f"Colonne {num}", "mat": "Cuivre", "l_a": 35.0, "mode_da": "Auto (DTU)", "da_manuel": "20x22 (Ø int 20 mm)", "dr": "14x16 (Ø int 14 mm)", "l_r": 35.0, "vanne": next(iter(st.session_state.cat_acc)), "appareils": {"Douche": 3, "Lavabo": 3}})
         st.rerun()
 
 with st.expander("📏 Dimensionnement des Collecteurs Généraux (Aller & Retour)", expanded=True):
@@ -228,7 +248,6 @@ for b in st.session_state.boucles:
 
     mat_nom = b["mat"] if b["mat"] in GAMMES_TUBES else "Cuivre"
     diams_mat = GAMMES_TUBES[mat_nom]["diametres"]
-    liste_diams_mat = list(diams_mat.keys())
     rug = GAMMES_TUBES[mat_nom]["rug_mm"]
     f_isol = GAMMES_TUBES[mat_nom]["facteur_isol"]
 
@@ -236,13 +255,13 @@ for b in st.session_state.boucles:
     if b.get("mode_da", "Auto (DTU)") == "Auto (DTU)":
         da_lbl, da_mm, v_puisage = da_auto_lbl, da_auto_mm, v_puis_auto
     else:
-        da_lbl = b["da_manuel"] if b["da_manuel"] in diams_mat else liste_diams_mat[0]
+        da_lbl = b["da_manuel"] if b["da_manuel"] in diams_mat else next(iter(diams_mat))
         da_mm = diams_mat[da_lbl]
         v_puisage = (q_prob_ls / 1000.0) / (math.pi * ((da_mm / 1000.0) / 2.0)**2)
 
-    dr_lbl = b["dr"] if b["dr"] in diams_mat else liste_diams_mat[0]
+    dr_lbl = b["dr"] if b["dr"] in diams_mat else next(iter(diams_mat))
     dr_mm = diams_mat[dr_lbl]
-    v_nom = b["vanne"] if b["vanne"] in tous_acc else liste_acc[0]
+    v_nom = b["vanne"] if b["vanne"] in tous_acc else next(iter(tous_acc))
     kvs_v = tous_acc[v_nom]["kvs"]
     sym_v = tous_acc[v_nom]["symbole"]
 
@@ -308,16 +327,15 @@ for x in lignes_calc:
 
 idx_defav = max(range(len(lignes_calc)), key=lambda i: lignes_calc[i]["dp_tot"])
 hmt_branches_max = lignes_calc[idx_defav]["dp_tot"]
-hmt_pompe_finale = hmt_branches_max + dp_collecteurs_tot + dp_acc_collecteur
+hmt_base_sans_acc = hmt_branches_max + dp_collecteurs_tot
 
 for x in lignes_calc:
     dp_cible_v = max(hmt_branches_max - x["dp_res"], x["dp_min_v"])
     x["kv_req"] = x["q_m3h"] / math.sqrt(dp_cible_v * 0.0981)
     x["ouv"] = min(100.0, round((x["kv_req"] / x["kvs"]) * 100, 0))
 
-st.caption("💡 Survolez les collecteurs, colonnes, compteurs, clapets ou vannes avec votre souris pour lire leurs caractéristiques :")
-svg_html = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_pompe_finale)
-st.markdown(svg_html, unsafe_allow_html=True)
+html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc)
+components.html(html_interactif, height=455)
 
 cols_ui = st.columns(len(st.session_state.boucles))
 a_supprimer = None
@@ -377,62 +395,48 @@ if a_supprimer is not None:
     st.session_state.boucles.pop(a_supprimer)
     st.rerun()
 
-st.error(f"🎯 **Boucle la plus défavorisée :** **{lignes_calc[idx_defav]['nom']}**  |  **Pompe ECS :** Débit = **{q_tot_lh:.1f} L/h** ({q_tot_m3h:.2f} m³/h) — HMT totale = **{hmt_pompe_finale:.2f} mCE** (Collecteurs: {dp_collecteurs_tot:.2f} mCE + Acc: {dp_acc_collecteur:.2f} mCE)")
+st.error(f"🎯 **Boucle la plus défavorisée :** **{lignes_calc[idx_defav]['nom']}**  |  **Pompe ECS :** Débit = **{q_tot_lh:.1f} L/h** ({q_tot_m3h:.2f} m³/h) — HMT de base = **{hmt_base_sans_acc:.2f} mCE**")
 
-st.divider()
-st.subheader("🔧 Accessoires sur le Synoptique (Positionnement précis & Symboles normalisés)")
+with st.expander("➕ Ajouter / Supprimer des accessoires sur le synoptique ou dans le catalogue", expanded=False):
+    c_add1, c_add2 = st.columns(2)
+    with c_add1:
+        st.markdown("**Poser un accessoire sur le schéma (puis glisse-le à la souris)**")
+        mode_acc = st.radio("Source", list(("Catalogue", "Manuel")), horizontal=True, key="m_acc_src")
+        if mode_acc == "Catalogue":
+            nom_sel = st.selectbox("Choisir dans le catalogue", liste_acc, key="sel_acc_pos")
+            kvs_sel, sym_sel = tous_acc[nom_sel]["kvs"], tous_acc[nom_sel]["symbole"]
+        else:
+            nom_sel = st.text_input("Nom accessoire", "Clapet anti-retour", key="man_acc_nom")
+            kvs_sel = st.number_input("Kvs", 0.1, 100.0, 4.5, 0.1, key="man_acc_kvs")
+            sym_sel = st.selectbox("Symbole", list(("Clapet A.R.", "Compteur", "Vanne équil.", "Vanne isol.")), key="man_acc_sym")
+        qte_sel = st.number_input("Quantité", 1, 20, 1, 1, key="qte_acc_new")
+        if st.button("Ajouter sur le schéma", type="primary"):
+            st.session_state.accessoires_reseau.append({"nom": nom_sel, "kvs": kvs_sel, "symbole": sym_sel, "pos": "Collecteur Général Retour", "pct": 45, "qte": qte_sel})
+            st.rerun()
 
-with st.expander("➕ Poser un nouvel accessoire sur le réseau", expanded=False):
-    mode_acc = st.radio("Source", list(("Catalogue", "Manuel")), horizontal=True, key="m_acc_src")
-    pa1, pa2, pa3, pa4 = st.columns(list((2.2, 1.5, 1.2, 0.8)))
-    if mode_acc == "Catalogue":
-        nom_sel = pa1.selectbox("Choisir dans le catalogue", liste_acc, key="sel_acc_pos")
-        kvs_sel = tous_acc[nom_sel]["kvs"]
-        sym_sel = tous_acc[nom_sel]["symbole"]
-    else:
-        nom_sel = pa1.text_input("Nom accessoire", "Clapet anti-retour", key="man_acc_nom")
-        kvs_sel = pa1.number_input("Kvs", 0.1, 100.0, 4.5, 0.1, key="man_acc_kvs")
-        sym_sel = pa1.selectbox("Symbole schématique", list(("Clapet A.R.", "Compteur", "Vanne équil.", "Vanne isol.")), key="man_acc_sym")
-    pos_sel = pa2.selectbox("Tronçon", options_pos, key="pos_acc_new")
-    pct_sel = pa3.slider("Position (%)", 10, 90, 50, key="pct_acc_new")
-    qte_sel = pa4.number_input("Qté", 1, 20, 1, 1, key="qte_acc_new")
-    if st.button("Poser sur le schéma", type="primary"):
-        st.session_state.accessoires_reseau.append({"nom": nom_sel, "kvs": kvs_sel, "symbole": sym_sel, "pos": pos_sel, "pct": pct_sel, "qte": qte_sel})
-        st.rerun()
+        st.markdown("**Accessoires actuellement sur le schéma :**")
+        acc_a_suppr = None
+        for idx_a, acc in enumerate(st.session_state.accessoires_reseau):
+            r1, r2 = st.columns(list((4, 1)))
+            r1.write(f"• {acc['nom']} (Qté: {acc['qte']})")
+            if r2.button("🗑️", key=f"rm_acc_{idx_a}"):
+                acc_a_suppr = idx_a
+        if acc_a_suppr is not None:
+            st.session_state.accessoires_reseau.pop(acc_a_suppr)
+            st.rerun()
 
-acc_a_suppr = None
-for idx_a, acc in enumerate(st.session_state.accessoires_reseau):
-    ac_c1, ac_c2, ac_c3, ac_c4, ac_c5 = st.columns(list((2.4, 1.8, 1.5, 1.0, 0.4)))
-    ac_c1.markdown(f"**{acc['nom']}** (`{acc.get('symbole', 'Vanne')}` | Qté:{acc['qte']})")
-    idx_p = options_pos.index(acc["pos"]) if acc["pos"] in options_pos else 0
-    nouvelle_pos = ac_c2.selectbox("Tronçon", options_pos, index=idx_p, key=f"mv_acc_{idx_a}", label_visibility="collapsed")
-    nouveau_pct = ac_c3.slider("Position", 10, 90, int(acc.get("pct", 50)), key=f"pct_acc_{idx_a}", label_visibility="collapsed")
-    if nouvelle_pos != acc["pos"] or nouveau_pct != acc.get("pct", 50):
-        st.session_state.accessoires_reseau[idx_a]["pos"] = nouvelle_pos
-        st.session_state.accessoires_reseau[idx_a]["pct"] = nouveau_pct
-        st.rerun()
-    ac_c4.write(f"`{acc_places[idx_a]['dp']:.3f} mCE`")
-    if ac_c5.button("🗑️", key=f"rm_acc_{idx_a}", help="Supprimer"):
-        acc_a_suppr = idx_a
-
-if acc_a_suppr is not None:
-    st.session_state.accessoires_reseau.pop(acc_a_suppr)
-    st.rerun()
-
-with st.expander("⚙️ Gérer le Catalogue des Références (Ajouter ou Supprimer)"):
-    cg1, cg2 = st.columns(2)
-    with cg1:
+    with c_add2:
+        st.markdown("**Gérer les références du Catalogue**")
         new_marque = st.text_input("Marque", "IMI TA", key="add_m")
         new_modele = st.text_input("Référence", "TA-Therm", key="add_ref")
         new_dn = st.selectbox("Taille (DN)", list(("DN15", "DN20", "DN25", "DN32", "DN40")), key="add_dn")
-        new_sym = st.selectbox("Type de symbole", list(("Vanne équil.", "Clapet A.R.", "Compteur", "Vanne isol.")), key="add_sym")
+        new_sym = st.selectbox("Symbole", list(("Vanne équil.", "Clapet A.R.", "Compteur", "Vanne isol.")), key="add_sym")
         new_kvs = st.number_input("Kvs", 0.10, 100.0, 1.50, 0.05, key="add_kvs")
-        if st.button("Ajouter au catalogue"):
+        if st.button("Enregistrer dans le catalogue"):
             st.session_state.cat_acc[f"{new_marque} - {new_modele} {new_dn} (Kvs {new_kvs:.2f})"] = {"kvs": new_kvs, "symbole": new_sym}
             st.rerun()
-    with cg2:
         if len(liste_acc) > 1:
-            acc_del_cat = st.selectbox("Référence à supprimer", liste_acc, key="del_cat_s")
+            acc_del_cat = st.selectbox("Référence à supprimer du catalogue", liste_acc, key="del_cat_s")
             if st.button("Supprimer du catalogue"):
                 del st.session_state.cat_acc[acc_del_cat]
                 st.rerun()
