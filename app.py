@@ -290,7 +290,7 @@ for b in st.session_state.boucles:
         da_lbl = b["da_manuel"] if b["da_manuel"] in diams_mat else next(iter(diams_mat))
         da_mm = diams_mat[da_lbl]
         v_puisage = (q_prob_ls / 1000.0) / (math.pi * ((da_mm / 1000.0) / 2.0)**2)
-        pertes = (b["l_a"] + b["l_r"]) * coeff_k_base * f_isol * dt_amb
+    pertes = (b["l_a"] + b["l_r"]) * coeff_k_base * f_isol * dt_amb
     q_lh = pertes / (1.163 * dt_boucle)
     q_m3h = q_lh / 1000.0
     q_m3s = q_m3h / 3600.0
