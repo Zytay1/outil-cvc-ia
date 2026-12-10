@@ -287,7 +287,6 @@ cdr_lbl = st.session_state.collecteurs["dr_man"]
 cdr_mm = GAMMES_TUBES[col_mat]["diametres"][cdr_lbl]
 rug_col = GAMMES_TUBES[col_mat]["rug_mm"]
 f_isol_col = GAMMES_TUBES[col_mat]["facteur_isol"]
-
 pertes_collecteurs = (st.session_state.collecteurs["l_all"] + st.session_state.collecteurs["l_ret"]) * coeff_k_base * f_isol_col * dt_amb
 q_pertes_col_lh = pertes_collecteurs / (1.163 * dt_boucle)
 q_tot_lh = sum(x["q_lh"] for x in lignes_calc) + q_pertes_col_lh
@@ -333,7 +332,7 @@ for x in lignes_calc:
     x["ouv"] = min(100.0, round((x["kv_req"] / x["kvs"]) * 100, 0))
 
 html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc)
-components.html(html_interactif, height=455)
+components.html(html_interactif, height=620)
 
 cols_ui = st.columns(len(st.session_state.boucles))
 a_supprimer = None
