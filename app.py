@@ -11,19 +11,25 @@ st.markdown("""
 <style>
     .block-container { padding-top: 1.4rem; padding-bottom: 2rem; }
     div[data-testid="stMetric"] {
-        background-color: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-left: 4px solid #0284c7;
+        background-color: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-left: 5px solid #C4161C;
         padding: 12px 16px;
         border-radius: 8px;
-        box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+        box-shadow: 0 1px 3px rgba(0,0,0,0.05);
     }
-    div[data-testid="stMetric"] label { font-size: 0.82rem; color: #475569; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
-    .pro-header { background: linear-gradient(90deg, #0f172a 0%, #1e293b 100%); color: white; padding: 14px 20px; border-radius: 10px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
+    div[data-testid="stMetric"] label { font-size: 0.82rem; color: #1D1D1B; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+    .pro-header { background: linear-gradient(90deg, #1D1D1B 0%, #2b2b28 100%); color: white; padding: 14px 22px; border-radius: 10px; border-bottom: 4px solid #C4161C; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
     .pro-header h2 { margin: 0; font-size: 1.35rem; font-weight: 700; color: #ffffff; }
-    .pro-badge { background: #0284c7; color: white; padding: 4px 10px; border-radius: 20px; font-size: 0.78rem; font-weight: 600; }
+    .rihet-logo { background: #ffffff; padding: 5px 14px; border-radius: 6px; font-family: Arial, sans-serif; font-weight: 900; font-size: 1.45rem; letter-spacing: -0.02em; line-height: 1; }
+    .rihet-r { color: #C4161C; }
+    .rihet-rest { color: #1D1D1B; }
+        div.stButton > button[kind="primary"] { background-color: #C4161C !important; border-color: #C4161C !important; color: #ffffff !important; }
+    div.stButton > button[kind="primary"]:hover { background-color: #9e1116 !important; border-color: #9e1116 !important; }
+
 </style>
 """, unsafe_allow_html=True)
+
 
 DEBITS_APPAREILS_DTU = {
     "Douche": 0.20, "Lavabo": 0.20, "Évier": 0.20, "Baignoire (≤ 150 L)": 0.33,
@@ -372,7 +378,7 @@ for x in lignes_calc:
     x["ouv"] = min(100.0, round((x["kv_req"] / x["kvs"]) * 100, 0))
 
 ch = st.session_state.chantier
-st.markdown(f'<div class="pro-header"><div><h2>💧 HydroECS Pro — {ch["nom_projet"]}</h2><span style="color:#cbd5e1; font-size:0.85rem;">📍 {ch["adresse"]} &nbsp;|&nbsp; MOA : {ch["moa"]} &nbsp;|&nbsp; {ch["indice"]} ({ch["date_etude"]})</span></div><span class="pro-badge">NF DTU 60.11</span></div>', unsafe_allow_html=True)
+st.markdown(f'<div class="pro-header"><div><h2>💧 HydroECS — {ch["nom_projet"]}</h2><span style="color:#e5e7eb; font-size:0.85rem;">📍 {ch["adresse"]} &nbsp;|&nbsp; MOA : {ch["moa"]} &nbsp;|&nbsp; {ch["indice"]} ({ch["date_etude"]})</span></div><div class="rihet-logo"><span class="rihet-r">R</span><span class="rihet-rest">ihet</span></div></div>', unsafe_allow_html=True)
 
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("Débit Pompe ECS", f"{q_tot_lh:.1f} L/h", f"{q_tot_m3h:.2f} m³/h")
