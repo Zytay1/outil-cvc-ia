@@ -173,7 +173,7 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
         svg.append(f'<text x="{xc - 42}" y="274" fill="#333" font-size="8.5" font-weight="bold" text-anchor="middle">{b["nb_app"]} app.</text>')
         svg.append(f'<g class="hover-elem"><title>Retour {b["nom"]} ({b["mat"]}) | {b["dr_lbl"]} | v={b["v_r"]:.2f} m/s | PdC: {b["dp_res"]:.2f} mCE</title><line x1="{xc}" y1="90" x2="{xr}" y2="90" stroke="#f2b705" stroke-width="4" stroke-dasharray="7,4"/><line x1="{xr}" y1="90" x2="{xr}" y2="{y_retour}" stroke="#f2b705" stroke-width="4" stroke-dasharray="7,4"/></g>')
         svg.append(dessiner_symbole_svg(xr, 312, b["vanne_sym"], horizontal=False, tip_text=f'Organe équil.: {b["vanne"]} | Kv: {b["kv_req"]:.2f} ({b["ouv"]:.0f}%)'))
-        for idx_a, acc in enumerate(acc_places):
+    for idx_a, acc in enumerate(acc_places):
         pct = acc["pct"] / 100.0
         ax_p, ay_p, horiz = 240, y_retour, True
         if acc["pos"] == "Collecteur Général Aller":
@@ -186,10 +186,9 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
             ax_p, ay_p, horiz = coords_colonnes[acc["pos"].replace(" (Retour)", "")][1], 100 + pct * 185, False
         sym_html = dessiner_symbole_svg(0, 0, acc["symbole"], horizontal=horiz, tip_text=f'{acc["nom"]} | Kvs: {acc["kvs"]} | PdC: {acc["dp"]:.3f} mCE')
         svg.append(f'<g class="draggable-acc" data-idx="{idx_a}" data-kvs="{acc["kvs"]}" data-qte="{acc["qte"]}" data-nom="{acc["nom"]}" transform="translate({ax_p},{ay_p})">{sym_html}</g>')
-
-    svg.append('</svg>')
-    svg_str = "".join(svg)
-    pipes_str = json.dumps(pipes_js)
+        svg.append('</svg>')
+        svg_str = "".join(svg)
+        pipes_str = json.dumps(pipes_js)
     b_open = "<" + "script" + ">"
     b_close = "</" + "script" + ">"
     js_body = (
