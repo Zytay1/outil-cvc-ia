@@ -138,7 +138,8 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
     y_aller, y_retour = 285, 338
 
     svg = list()
-    svg.append(f'<svg id="synoptique-svg" viewBox="0 0 {w_total} {h_total}" style="width:100%; height:auto; background:#ffffff; border:1px solid #d0d7de; border-radius:10px; font-family:Arial,sans-serif; user-select:none;">')
+    svg.append(f'<svg id="synoptique-svg" viewBox="0 0 {w_total} {h_total}" style="width:100%; max-height:460px; height:auto; background:#ffffff; border:1px solid #d0d7de; border-radius:10px; font-family:Arial,sans-serif; user-select:none;">')
+
     svg.append('<style>.hover-elem { cursor: pointer; } .draggable-acc { cursor: grab; } .draggable-acc:active { cursor: grabbing; }</style>')
     svg.append('<defs><linearGradient id="ballonGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#b30000"/><stop offset="40%" stop-color="#ff2a2a"/><stop offset="100%" stop-color="#990000"/></linearGradient></defs>')
 
@@ -360,8 +361,8 @@ for x in lignes_calc:
     x["ouv"] = min(100.0, round((x["kv_req"] / x["kvs"]) * 100, 0))
 sig_refresh = f"<!-- v_{len(acc_places)}_{sum(a['qte'] for a in acc_places)}_{len(lignes_calc)} -->"
 html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc) + sig_refresh
-h_dyn = 720 if len(lignes_calc) <= 2 else (580 if len(lignes_calc) == 3 else (500 if len(lignes_calc) == 4 else 440))
-components.html(html_interactif, height=680)
+h_dyn = 530
+components.html(html_interactif, height=h_dyn)
 
 cols_ui = st.columns(len(st.session_state.boucles))
 a_supprimer = None
