@@ -10,51 +10,24 @@ st.set_page_config(page_title="HydroECS Pro | Bureau d'Études CVC", page_icon="
 st.markdown("""
 <style>
     .block-container { padding-top: 1.4rem; padding-bottom: 2rem; }
-    div[data-testid="stMetric"] {
-        background-color: #ffffff;
-        border: 1px solid #e5e7eb;
-        border-left: 5px solid #C4161C;
-        padding: 12px 16px;
-        border-radius: 8px;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-    }
+    div[data-testid="stMetric"] { background-color: #ffffff; border: 1px solid #e5e7eb; border-left: 5px solid #C4161C; padding: 12px 16px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
     div[data-testid="stMetric"] label { font-size: 0.82rem; color: #1D1D1B; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
     .pro-header { background: linear-gradient(90deg, #1D1D1B 0%, #2b2b28 100%); color: white; padding: 14px 22px; border-radius: 10px; border-bottom: 4px solid #C4161C; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
     .pro-header h2 { margin: 0; font-size: 1.35rem; font-weight: 700; color: #ffffff; }
     .rihet-logo { background: #ffffff; padding: 5px 14px; border-radius: 6px; font-family: Arial, sans-serif; font-weight: 900; font-size: 1.45rem; letter-spacing: -0.02em; line-height: 1; }
     .rihet-r { color: #C4161C; }
     .rihet-rest { color: #1D1D1B; }
-        div.stButton > button[kind="primary"] { background-color: #C4161C !important; border-color: #C4161C !important; color: #ffffff !important; }
+    div.stButton > button[kind="primary"] { background-color: #C4161C !important; border-color: #C4161C !important; color: #ffffff !important; }
     div.stButton > button[kind="primary"]:hover { background-color: #9e1116 !important; border-color: #9e1116 !important; }
-
 </style>
 """, unsafe_allow_html=True)
 
-
-DEBITS_APPAREILS_DTU = {
-    "Douche": 0.20, "Lavabo": 0.20, "Évier": 0.20, "Baignoire (≤ 150 L)": 0.33,
-    "Bidet": 0.20, "Lave-mains": 0.10, "Bac à laver": 0.33, "Poste d'eau": 0.33
-}
-
-ZONES_DTU_VITESSE = {
-    "Sous-sol / Vide sanitaire / Local tech. (2,0 m/s max)": 2.0,
-    "Gaine technique (1,5 m/s max)": 1.5,
-    "Faux-plafond / Apparent / Habitable (1,0 m/s max)": 1.0
-}
-
+DEBITS_APPAREILS_DTU = {"Douche": 0.20, "Lavabo": 0.20, "Évier": 0.20, "Baignoire (≤ 150 L)": 0.33, "Bidet": 0.20, "Lave-mains": 0.10, "Bac à laver": 0.33, "Poste d'eau": 0.33}
+ZONES_DTU_VITESSE = {"Sous-sol / Vide sanitaire / Local tech. (2,0 m/s max)": 2.0, "Gaine technique (1,5 m/s max)": 1.5, "Faux-plafond / Apparent / Habitable (1,0 m/s max)": 1.0}
 GAMMES_TUBES = {
-    "Cuivre": {
-        "rug_mm": 0.0015, "facteur_isol": 1.00,
-        "diametres": {"10x12 (Ø int 10 mm)": 10.0, "12x14 (Ø int 12 mm)": 12.0, "14x16 (Ø int 14 mm)": 14.0, "16x18 (Ø int 16 mm)": 16.0, "20x22 (Ø int 20 mm)": 20.0, "26x28 (Ø int 26 mm)": 26.0, "32x35 (Ø int 32 mm)": 32.0, "40x42 (Ø int 40 mm)": 40.0, "50x54 (Ø int 50 mm)": 50.0, "60x64 (Ø int 60 mm)": 60.0}
-    },
-    "Multicouche": {
-        "rug_mm": 0.007, "facteur_isol": 0.92,
-        "diametres": {"16x2.0 (Ø int 12 mm)": 12.0, "20x2.0 (Ø int 16 mm)": 16.0, "26x3.0 (Ø int 20 mm)": 20.0, "32x3.0 (Ø int 26 mm)": 26.0, "40x3.5 (Ø int 33 mm)": 33.0, "50x4.0 (Ø int 42 mm)": 42.0, "63x4.5 (Ø int 54 mm)": 54.0, "75x5.0 (Ø int 65 mm)": 65.0}
-    },
-    "PER / PE-Xa": {
-        "rug_mm": 0.007, "facteur_isol": 0.90,
-        "diametres": {"12x1.1 (Ø int 9.8 mm)": 9.8, "16x1.5 (Ø int 13 mm)": 13.0, "20x1.9 (Ø int 16.2 mm)": 16.2, "25x2.3 (Ø int 20.4 mm)": 20.4, "32x2.9 (Ø int 26.2 mm)": 26.2, "40x3.7 (Ø int 32.6 mm)": 32.6, "50x4.6 (Ø int 40.8 mm)": 40.8}
-    }
+    "Cuivre": {"rug_mm": 0.0015, "facteur_isol": 1.00, "diametres": {"10x12 (Ø int 10 mm)": 10.0, "12x14 (Ø int 12 mm)": 12.0, "14x16 (Ø int 14 mm)": 14.0, "16x18 (Ø int 16 mm)": 16.0, "20x22 (Ø int 20 mm)": 20.0, "26x28 (Ø int 26 mm)": 26.0, "32x35 (Ø int 32 mm)": 32.0, "40x42 (Ø int 40 mm)": 40.0, "50x54 (Ø int 50 mm)": 50.0, "60x64 (Ø int 60 mm)": 60.0}},
+    "Multicouche": {"rug_mm": 0.007, "facteur_isol": 0.92, "diametres": {"16x2.0 (Ø int 12 mm)": 12.0, "20x2.0 (Ø int 16 mm)": 16.0, "26x3.0 (Ø int 20 mm)": 20.0, "32x3.0 (Ø int 26 mm)": 26.0, "40x3.5 (Ø int 33 mm)": 33.0, "50x4.0 (Ø int 42 mm)": 42.0, "63x4.5 (Ø int 54 mm)": 54.0, "75x5.0 (Ø int 65 mm)": 65.0}},
+    "PER / PE-Xa": {"rug_mm": 0.007, "facteur_isol": 0.90, "diametres": {"12x1.1 (Ø int 9.8 mm)": 9.8, "16x1.5 (Ø int 13 mm)": 13.0, "20x1.9 (Ø int 16.2 mm)": 16.2, "25x2.3 (Ø int 20.4 mm)": 20.4, "32x2.9 (Ø int 26.2 mm)": 26.2, "40x3.7 (Ø int 32.6 mm)": 32.6, "50x4.6 (Ø int 40.8 mm)": 40.8}}
 }
 CATALOGUE_DEFAUT = {
     "IMI TA - TA-Therm DN15 (Kvs 1.10)": {"kvs": 1.10, "symbole": "Vanne équil."},
@@ -77,21 +50,17 @@ CATALOGUE_DEFAUT = {
 }
 
 if "chantier" not in st.session_state:
-    st.session_state.chantier = {"nom_projet": "Résidence Les Jardins — 42 Logements", "adresse": "12 Rue de la République, 35000 Rennes", "moa": "SCI Habitat Ouest", "moe": "Bureau d'Études Fluides & Thermique", "redacteur": "Ingénieur CVC", "indice": "Ind. A — EXE", "date_etude": datetime.date.today().strftime("%d/%m/%Y"), "observations": "Réseau bouclé conformément au NF DTU 60.11 P1-2. Calorifugeage continu sur l'ensemble du réseau aller/retour."}
-
+    st.session_state.chantier = {"nom_projet": "Résidence Les Jardins — 42 Logements", "adresse": "12 Rue de la République, 35000 Rennes", "moa": "SCI Habitat Ouest", "moe": "Rihet", "redacteur": "Chargé d'Affaires CVC", "indice": "Ind. A — EXE", "date_etude": datetime.date.today().strftime("%d/%m/%Y"), "observations": "Réseau bouclé conformément au NF DTU 60.11 P1-2. Calorifugeage continu sur l'ensemble du réseau aller/retour."}
 if "cat_acc" not in st.session_state:
     st.session_state.cat_acc = dict(CATALOGUE_DEFAUT)
-
 if "collecteurs" not in st.session_state:
     st.session_state.collecteurs = {"zone": "Sous-sol / Vide sanitaire / Local tech. (2,0 m/s max)", "mat": "Cuivre", "l_all": 18.0, "mode_da": "Auto (DTU)", "da_man": "32x35 (Ø int 32 mm)", "l_ret": 18.0, "mode_dr": "Auto (DTU)", "dr_man": "20x22 (Ø int 20 mm)"}
-
 if "boucles" not in st.session_state:
     st.session_state.boucles = list((
-        {"nom": "Colonne 1", "mat": "Cuivre", "l_a": 25.0, "mode_da": "Auto (DTU)", "da_manuel": "20x22 (Ø int 20 mm)", "dr": "14x16 (Ø int 14 mm)", "l_r": 25.0, "vanne": "IMI TA - TA-Therm DN15 (Kvs 1.10)", "appareils": {"Douche": 3, "Lavabo": 3, "Évier": 3}},
-        {"nom": "Colonne 2", "mat": "Multicouche", "l_a": 40.0, "mode_da": "Auto (DTU)", "da_manuel": "26x3.0 (Ø int 20 mm)", "dr": "20x2.0 (Ø int 16 mm)", "l_r": 40.0, "vanne": "Oventrop - Aquastrom T plus DN15 (Kvs 0.95)", "appareils": {"Douche": 4, "Lavabo": 4, "Baignoire (≤ 150 L)": 2}},
-        {"nom": "Colonne 3", "mat": "Cuivre", "l_a": 55.0, "mode_da": "Auto (DTU)", "da_manuel": "26x28 (Ø int 26 mm)", "dr": "16x18 (Ø int 16 mm)", "l_r": 55.0, "vanne": "Caleffi - ThermoSetter 116 DN15 (Kvs 1.25)", "appareils": {"Douche": 5, "Lavabo": 5, "Évier": 5}}
+        {"nom": "Colonne 1", "mat": "Cuivre", "l_a": 25.0, "mode_da": "Auto (DTU)", "da_manuel": "20x22 (Ø int 20 mm)", "mode_dr": "Auto (DTU)", "dr": "14x16 (Ø int 14 mm)", "l_r": 25.0, "vanne": "IMI TA - TA-Therm DN15 (Kvs 1.10)", "appareils": {"Douche": 3, "Lavabo": 3, "Évier": 3}},
+        {"nom": "Colonne 2", "mat": "Multicouche", "l_a": 40.0, "mode_da": "Auto (DTU)", "da_manuel": "26x3.0 (Ø int 20 mm)", "mode_dr": "Auto (DTU)", "dr": "20x2.0 (Ø int 16 mm)", "l_r": 40.0, "vanne": "Oventrop - Aquastrom T plus DN15 (Kvs 0.95)", "appareils": {"Douche": 4, "Lavabo": 4, "Baignoire (≤ 150 L)": 2}},
+        {"nom": "Colonne 3", "mat": "Cuivre", "l_a": 55.0, "mode_da": "Auto (DTU)", "da_manuel": "26x28 (Ø int 26 mm)", "mode_dr": "Auto (DTU)", "dr": "16x18 (Ø int 16 mm)", "l_r": 55.0, "vanne": "Caleffi - ThermoSetter 116 DN15 (Kvs 1.25)", "appareils": {"Douche": 5, "Lavabo": 5, "Évier": 5}}
     ))
-
 if "accessoires_reseau" not in st.session_state:
     st.session_state.accessoires_reseau = list((
         {"nom": "Caleffi - Clapet Anti-Retour 304 DN20 (Kvs 6.50)", "kvs": 6.50, "symbole": "Clapet A.R.", "pos": "Collecteur Général Retour", "pct": 35, "qte": 1},
@@ -163,32 +132,32 @@ def dessiner_symbole_svg(x, y, symbole, horizontal=True, tip_text=""):
             g.append(f'<line x1="{x+11}" y1="{y-5}" x2="{x+11}" y2="{y+5}" stroke="#1e293b" stroke-width="2"/>')
     g.append('</g>')
     return "".join(g)
-def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc):
+def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_pompe_tot):
     nb = len(lignes_calc)
-    w_total, h_total = max(920, 330 + nb * 255), 405
+    w_total, h_total = max(940, 330 + nb * 255), 445
     x_first, step_x = 340, 255
     x_last = x_first + (nb - 1) * step_x
     y_aller, y_retour = 285, 338
 
     svg = list()
-    svg.append(f'<svg id="synoptique-svg" viewBox="0 0 {w_total} {h_total}" style="width:100%; max-height:450px; height:auto; background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; font-family:Inter,Arial,sans-serif; user-select:none;">')
+    svg.append(f'<svg id="synoptique-svg" viewBox="0 0 {w_total} {h_total}" style="width:100%; max-height:480px; height:auto; background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; font-family:Inter,Arial,sans-serif; user-select:none;">')
     svg.append('<style>.hover-elem { cursor: pointer; } .draggable-acc { cursor: grab; } .draggable-acc:active { cursor: grabbing; }</style>')
     svg.append('<defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M 20 0 L 0 0 0 20" fill="none" stroke="#f1f5f9" stroke-width="1"/></pattern><linearGradient id="ballonGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#991b1b"/><stop offset="45%" stop-color="#dc2626"/><stop offset="100%" stop-color="#7f1d1d"/></linearGradient></defs>')
     svg.append(f'<rect width="{w_total}" height="{h_total}" fill="url(#grid)"/>')
 
-    tip_ca = f'Collecteur Aller ({col_info["mat"]}) | {col_info["da_lbl"]} | {col_info["l_all"]} m | {col_info["q_prob_ls"]:.2f} L/s | PdC: {col_info["dp_all"]:.2f} mCE'
+    tip_ca = f'Collecteur Aller ({col_info["mat"]}) | {col_info["da_lbl"]} | {col_info["l_all"]} m | {col_info["q_prob_ls"]:.2f} L/s (v={col_info["v_all_puis"]:.2f} m/s) | PdC: {col_info["dp_all"]:.2f} mCE'
     svg.append(f'<g class="hover-elem"><title>{tip_ca}</title><line x1="130" y1="{y_aller}" x2="{x_last}" y2="{y_aller}" stroke="#dc2626" stroke-width="5.5"/></g>')
     svg.append(f'<text x="235" y="{y_aller - 9}" fill="#991b1b" font-size="8.5" font-weight="bold" text-anchor="middle">Coll. Aller: {col_info["da_lbl"].split("(")[0].strip()} ({col_info["mat"][:4]}.)</text>')
 
-    tip_cr = f'Collecteur Retour ({col_info["mat"]}) | {col_info["dr_lbl"]} | {col_info["l_ret"]} m | {q_tot_lh:.1f} L/h (v={col_info["v_ret"]:.2f} m/s)'
+    tip_cr = f'Collecteur Retour ({col_info["mat"]}) | {col_info["dr_lbl"]} | {col_info["l_ret"]} m | {q_tot_lh:.1f} L/h (v={col_info["v_ret"]:.2f} m/s) | PdC: {col_info["dp_ret"]:.2f} mCE'
     svg.append(f'<g class="hover-elem"><title>{tip_cr}</title><line x1="130" y1="{y_retour}" x2="{x_last + 48}" y2="{y_retour}" stroke="#eab308" stroke-width="5" stroke-dasharray="9,5"/></g>')
     svg.append(f'<text x="275" y="{y_retour + 15}" fill="#854d0e" font-size="8.5" font-weight="bold" text-anchor="middle">Coll. Retour: {col_info["dr_lbl"].split("(")[0].strip()} (v={col_info["v_ret"]:.2f} m/s)</text>')
 
     svg.append('<g class="hover-elem"><title>Production ECS</title><rect x="45" y="175" width="85" height="180" rx="35" fill="url(#ballonGrad)" stroke="#7f1d1d" stroke-width="2"/><text x="87" y="240" fill="white" font-size="13" font-weight="bold" text-anchor="middle">Production</text><text x="87" y="257" fill="white" font-size="13" font-weight="bold" text-anchor="middle">ECS</text><circle cx="87" cy="288" r="11" fill="white" stroke="#0f172a" stroke-width="1.5"/><line x1="87" y1="288" x2="94" y2="281" stroke="#0f172a" stroke-width="1.5"/></g>')
-    svg.append(f'<g class="hover-elem"><title>Pompe Bouclage ECS</title><circle cx="175" cy="{y_retour}" r="16" fill="white" stroke="#0f172a" stroke-width="2"/><polygon points="165,{y_retour} 183,{y_retour-10} 183,{y_retour+10}" fill="white" stroke="#0f172a" stroke-width="1.5"/></g>')
-    svg.append(f'<rect x="120" y="362" width="114" height="20" rx="4" fill="#fef9c3" stroke="#eab308"/><text id="pompe-label" x="177" y="376" fill="#0f172a" font-size="9.5" font-weight="bold" text-anchor="middle">{q_tot_lh:.0f} L/h | {hmt_base_sans_acc:.2f} mCE</text>')
+    svg.append(f'<g class="hover-elem"><title>Pompe Bouclage ECS | Débit: {q_tot_lh:.1f} L/h | HMT: {hmt_pompe_tot:.2f} mCE ({hmt_pompe_tot*9.81:.1f} kPa)</title><circle cx="175" cy="{y_retour}" r="16" fill="white" stroke="#0f172a" stroke-width="2"/><polygon points="165,{y_retour} 183,{y_retour-10} 183,{y_retour+10}" fill="white" stroke="#0f172a" stroke-width="1.5"/></g>')
+    svg.append(f'<rect x="115" y="362" width="124" height="20" rx="4" fill="#fef9c3" stroke="#eab308"/><text id="pompe-label" x="177" y="376" fill="#0f172a" font-size="9" font-weight="bold" text-anchor="middle">{q_tot_lh:.0f} L/h | {hmt_pompe_tot:.2f} mCE</text>')
 
-    pipes_js = [{"nom": "Collecteur Général Aller", "type": "H", "y": y_aller, "x1": 145, "x2": max(x_last - 10, 220), "q": q_tot_lh / 1000.0}, {"nom": "Collecteur Général Retour", "type": "H", "y": y_retour, "x1": 205, "x2": max(x_last + 35, 260), "q": q_tot_lh / 1000.0}]
+    pipes_js = list(({"nom": "Collecteur Général Aller", "type": "H", "y": y_aller, "x1": 145, "x2": max(x_last - 10, 220), "q": q_tot_lh / 1000.0}, {"nom": "Collecteur Général Retour", "type": "H", "y": y_retour, "x1": 205, "x2": max(x_last + 35, 260), "q": q_tot_lh / 1000.0}))
     coords_colonnes = dict()
     for i, b in enumerate(lignes_calc):
         xc, xr = x_first + i * step_x, x_first + i * step_x + 48
@@ -197,15 +166,15 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
         pipes_js.append({"nom": f"{b['nom']} (Retour)", "type": "V", "x": xr, "y1": 95, "y2": 290, "q": b["q_m3h"]})
         is_def = (i == idx_defav)
         if is_def:
-            svg.append(f'<rect x="{xc - 46}" y="8" width="100" height="14" rx="7" fill="#fef2f2" stroke="#dc2626" stroke-width="0.8"/><text x="{xc + 4}" y="18" fill="#b91c1c" font-size="8" font-weight="bold" text-anchor="middle">★ Défavorisée</text>')
-        svg.append(f'<rect x="{xc - 68}" y="25" width="144" height="44" rx="5" fill="{"#fffafa" if is_def else "white"}" stroke="{"#dc2626" if is_def else "#94a3b8"}" stroke-width="1.2"/><text x="{xc + 4}" y="40" fill="#0f172a" font-size="10.5" font-weight="bold" text-anchor="middle">{b["nom"][:14]} ({b["mat"]})</text><text x="{xc + 4}" y="53" fill="#b91c1c" font-size="9" font-weight="bold" text-anchor="middle">Aller: {b["da_lbl"].split("(")[0].strip()} ({b["q_prob_ls"]:.2f} L/s)</text><text x="{xc + 4}" y="65" fill="#475569" font-size="9" text-anchor="middle">Bouc: {b["q_lh"]:.0f} L/h | Kv {b["kv_req"]:.2f}</text>')
-        svg.append(f'<g class="hover-elem"><title>Aller {b["nom"]} ({b["mat"]}) | {b["da_lbl"]} | {b["l_a"]} m</title><line x1="{xc}" y1="74" x2="{xc}" y2="{y_aller}" stroke="#dc2626" stroke-width="5"/></g>')
+            svg.append(f'<rect x="{xc - 46}" y="8" width="100" height="14" rx="7" fill="#fef2f2" stroke="#C4161C" stroke-width="0.8"/><text x="{xc + 4}" y="18" fill="#C4161C" font-size="8" font-weight="bold" text-anchor="middle">★ Défavorisée</text>')
+        svg.append(f'<rect x="{xc - 68}" y="25" width="144" height="44" rx="5" fill="{"#fffafa" if is_def else "white"}" stroke="{"#C4161C" if is_def else "#94a3b8"}" stroke-width="1.2"/><text x="{xc + 4}" y="40" fill="#0f172a" font-size="10.5" font-weight="bold" text-anchor="middle">{b["nom"][:14]} ({b["mat"]})</text><text x="{xc + 4}" y="53" fill="#C4161C" font-size="9" font-weight="bold" text-anchor="middle">Aller: {b["da_lbl"].split("(")[0].strip()} ({b["q_prob_ls"]:.2f} L/s)</text><text x="{xc + 4}" y="65" fill="#475569" font-size="9" text-anchor="middle">Ret: {b["dr_lbl"].split("(")[0].strip()} | Kv {b["kv_req"]:.2f}</text>')
+        svg.append(f'<g class="hover-elem"><title>Aller {b["nom"]} ({b["mat"]}) | {b["da_lbl"]} | {b["l_a"]} m | v={b["v_puisage"]:.2f} m/s</title><line x1="{xc}" y1="74" x2="{xc}" y2="{y_aller}" stroke="#dc2626" stroke-width="5"/></g>')
         nb_vis = min(max(b["nb_app"], 1), 6)
         for k in range(nb_vis):
             ya = 100 + k * (165 / max(nb_vis, 1))
             svg.append(f'<line x1="{xc - 36}" y1="{ya}" x2="{xc}" y2="{ya}" stroke="#dc2626" stroke-width="2.5"/><circle cx="{xc - 38}" cy="{ya}" r="3.5" fill="#0f172a"/>')
         svg.append(f'<text x="{xc - 42}" y="274" fill="#334155" font-size="8.5" font-weight="bold" text-anchor="middle">{b["nb_app"]} app.</text>')
-        svg.append(f'<g class="hover-elem"><title>Retour {b["nom"]} ({b["mat"]}) | {b["dr_lbl"]} | v={b["v_r"]:.2f} m/s | PdC: {b["dp_res"]:.2f} mCE</title><line x1="{xc}" y1="90" x2="{xr}" y2="90" stroke="#eab308" stroke-width="4" stroke-dasharray="7,4"/><line x1="{xr}" y1="90" x2="{xr}" y2="{y_retour}" stroke="#eab308" stroke-width="4" stroke-dasharray="7,4"/></g>')
+        svg.append(f'<g class="hover-elem"><title>Retour {b["nom"]} ({b["mat"]}) | {b["dr_lbl"]} | v={b["v_r"]:.2f} m/s | PdC: {b["dp_res"]:.3f} mCE</title><line x1="{xc}" y1="90" x2="{xr}" y2="90" stroke="#eab308" stroke-width="4" stroke-dasharray="7,4"/><line x1="{xr}" y1="90" x2="{xr}" y2="{y_retour}" stroke="#eab308" stroke-width="4" stroke-dasharray="7,4"/></g>')
         svg.append(dessiner_symbole_svg(xr, 312, b["vanne_sym"], horizontal=False, tip_text=f'Organe équil.: {b["vanne"]} | Kv: {b["kv_req"]:.2f} ({b["ouv"]:.0f}%)'))
     for idx_a, acc in enumerate(acc_places):
         pct = acc["pct"] / 100.0
@@ -218,23 +187,35 @@ def generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_l
             ax_p, ay_p, horiz = coords_colonnes[acc["pos"].replace(" (Aller)", "")][0], 95 + pct * (y_aller - 115), False
         elif acc["pos"].endswith(" (Retour)") and acc["pos"].replace(" (Retour)", "") in coords_colonnes:
             ax_p, ay_p, horiz = coords_colonnes[acc["pos"].replace(" (Retour)", "")][1], 100 + pct * 185, False
-        sym_html = dessiner_symbole_svg(0, 0, acc["symbole"], horizontal=horiz, tip_text=f'{acc["nom"]} | Kvs: {acc["kvs"]} | PdC: {acc["dp"]:.3f} mCE')
+        sym_html = dessiner_symbole_svg(0, 0, acc["symbole"], horizontal=horiz, tip_text=f'{acc["nom"]} | Sur: {acc["pos"]} | PdC: {acc["dp"]:.3f} mCE')
         svg.append(f'<g class="draggable-acc" data-idx="{idx_a}" data-kvs="{acc["kvs"]}" data-qte="{acc["qte"]}" data-nom="{acc["nom"]}" transform="translate({ax_p},{ay_p})">{sym_html}</g>')
 
-    svg.append("</" + "svg>")
+    yl = 398
+    svg.append(f'<rect x="15" y="{yl}" width="{w_total - 30}" height="36" rx="6" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>')
+    svg.append(f'<text x="28" y="{yl + 22}" fill="#0f172a" font-size="9.5" font-weight="bold">LÉGENDE :</text>')
+    svg.append(f'<line x1="95" y1="{yl + 18}" x2="125" y2="{yl + 18}" stroke="#dc2626" stroke-width="4"/><text x="131" y="{yl + 21}" fill="#334155" font-size="9">Distribution ECS (Aller)</text>')
+    svg.append(f'<line x1="255" y1="{yl + 18}" x2="285" y2="{yl + 18}" stroke="#eab308" stroke-width="4" stroke-dasharray="6,3"/><text x="291" y="{yl + 21}" fill="#334155" font-size="9">Bouclage ECS (Retour)</text>')
+    svg.append(dessiner_symbole_svg(435, yl + 18, "Compteur", horizontal=True, tip_text="Compteur ECS"))
+    svg.append(f'<text x="454" y="{yl + 21}" fill="#334155" font-size="9">Compteur</text>')
+    svg.append(dessiner_symbole_svg(530, yl + 18, "Clapet A.R.", horizontal=True, tip_text="Clapet anti-retour"))
+    svg.append(f'<text x="548" y="{yl + 21}" fill="#334155" font-size="9">Clapet A.R.</text>')
+    svg.append(dessiner_symbole_svg(635, yl + 18, "Vanne équil.", horizontal=True, tip_text="Vanne équilibrage"))
+    svg.append(f'<text x="652" y="{yl + 21}" fill="#334155" font-size="9">Vanne équilibrage</text>')
+    svg.append(dessiner_symbole_svg(765, yl + 18, "Vanne isol.", horizontal=True, tip_text="Vanne isolement"))
+    svg.append(f'<text x="782" y="{yl + 21}" fill="#334155" font-size="9">Vanne isolement</text>')
+
+    svg.append(chr(60) + "/svg" + chr(62))
     svg_str, pipes_str = "".join(svg), json.dumps(pipes_js)
-    b_open, b_close = "<" + "script>", "</" + "script>"
+    b_open, b_close = chr(60) + "script" + chr(62), chr(60) + "/script" + chr(62)
     js_body = (
-        f'const pipes = {pipes_str}; const baseHmt = {hmt_base_sans_acc}; const qTotLh = {q_tot_lh};'
-        + 'const svgEl = document.getElementById("synoptique-svg"); const infoBar = document.getElementById("info-bar"); const pompeLbl = document.getElementById("pompe-label"); let dragged = null;'
+        f'const pipes = {pipes_str}; const baseHmt = {hmt_pompe_tot}; const qTotLh = {q_tot_lh};'
+        + 'const svgEl = document.getElementById("synoptique-svg"); const infoBar = document.getElementById("info-bar"); let dragged = null;'
         + 'function getMousePos(evt) { const CTM = svgEl.getScreenCTM(); return { x: (evt.clientX - CTM.e) / CTM.a, y: (evt.clientY - CTM.f) / CTM.d }; }'
-        + 'function restaurerPositions() { const saved = JSON.parse(localStorage.getItem("cvc_acc_pos") || "{}"); document.querySelectorAll(".draggable-acc").forEach(el => { const key = el.dataset.nom + "_" + el.dataset.idx; if (saved[key]) el.setAttribute("transform", "translate(" + saved[key].x + "," + saved[key].y + ")"); }); }'
-        + 'function majCalculs() { let totAccDp = 0; const saved = {}; document.querySelectorAll(".draggable-acc").forEach(el => { const tr = el.getAttribute("transform").match(/translate\\(([-0-9.]+),([-0-9.]+)\\)/); const x = parseFloat(tr[1]), y = parseFloat(tr[2]); saved[el.dataset.nom + "_" + el.dataset.idx] = { x: x, y: y }; let bestP = pipes[0], minD = 99999; pipes.forEach(p => { let d = p.type === "H" ? Math.abs(y - p.y) : Math.abs(x - p.x); if (d < minD) { minD = d; bestP = p; } }); const kvs = parseFloat(el.dataset.kvs), qte = parseInt(el.dataset.qte); const dp = (Math.pow(bestP.q / kvs, 2) / 0.0981) * qte; if (bestP.nom.startsWith("Collecteur")) totAccDp += dp; el.querySelector("title").textContent = el.dataset.nom + " | Sur: " + bestP.nom + " | PdC: " + dp.toFixed(3) + " mCE"; }); localStorage.setItem("cvc_acc_pos", JSON.stringify(saved)); pompeLbl.textContent = Math.round(qTotLh) + " L/h | " + (baseHmt + totAccDp).toFixed(2) + " mCE"; }'
         + 'svgEl.addEventListener("mousedown", e => { const g = e.target.closest(".draggable-acc"); if (g) dragged = g; });'
-        + 'window.addEventListener("mousemove", e => { if (!dragged) return; const pt = getMousePos(e); let bestP = pipes[0], minD = 99999, sx = pt.x, sy = pt.y; pipes.forEach(p => { if (p.type === "H") { const cx = Math.max(p.x1, Math.min(p.x2, pt.x)); const d = Math.hypot(pt.x - cx, pt.y - p.y); if (d < minD) { minD = d; bestP = p; sx = cx; sy = p.y; } } else { const cy = Math.max(p.y1, Math.min(p.y2, pt.y)); const d = Math.hypot(pt.x - p.x, pt.y - cy); if (d < minD) { minD = d; bestP = p; sx = p.x; sy = cy; } } }); dragged.setAttribute("transform", "translate(" + sx + "," + sy + ")"); infoBar.innerHTML = "📍 <b>" + dragged.dataset.nom + "</b> fixé sur : <b>" + bestP.nom + "</b>"; majCalculs(); });'
-        + 'window.addEventListener("mouseup", () => { dragged = null; }); restaurerPositions(); majCalculs();'
+        + 'window.addEventListener("mousemove", e => { if (!dragged) return; const pt = getMousePos(e); let bestP = pipes[0], minD = 99999, sx = pt.x, sy = pt.y; pipes.forEach(p => { if (p.type === "H") { const cx = Math.max(p.x1, Math.min(p.x2, pt.x)); const d = Math.hypot(pt.x - cx, pt.y - p.y); if (d < minD) { minD = d; bestP = p; sx = cx; sy = p.y; } } else { const cy = Math.max(p.y1, Math.min(p.y2, pt.y)); const d = Math.hypot(pt.x - p.x, pt.y - cy); if (d < minD) { minD = d; bestP = p; sx = p.x; sy = cy; } } }); dragged.setAttribute("transform", "translate(" + sx + "," + sy + ")"); infoBar.innerHTML = "📍 <b>" + dragged.dataset.nom + "</b> déplacé sur : <b>" + bestP.nom + "</b> (validez ce tronçon dans l onglet 2 pour le PDF)."; });'
+        + 'window.addEventListener("mouseup", () => { dragged = null; });'
     )
-    header = '<div id="info-bar" style="font-size:13px; color:#0f172a; margin-bottom:6px; padding:7px 12px; background:#f1f5f9; border-radius:6px; border:1px solid #cbd5e1;">🖱️ <b>Mode DAO Interactif :</b> Survolez les tuyaux pour lire les vitesses/diamètres, ou glissez-déposez les accessoires à la souris.</div>'
+    header = '<div id="info-bar" style="font-size:13px; color:#1e293b; margin-bottom:6px; padding:7px 12px; background:#f8fafc; border-radius:6px; border:1px solid #cbd5e1;">🖱️ <b>Synoptique Normalisé Rihet :</b> Survolez les éléments pour lire les caractéristiques hydrauliques, ou glissez les accessoires.</div>'
     return header + svg_str + b_open + js_body + b_close
 with st.sidebar:
     st.markdown("### ⚙️ Paramètres Généraux")
@@ -290,6 +271,7 @@ for b in st.session_state.boucles:
         da_lbl = b["da_manuel"] if b["da_manuel"] in diams_mat else next(iter(diams_mat))
         da_mm = diams_mat[da_lbl]
         v_puisage = (q_prob_ls / 1000.0) / (math.pi * ((da_mm / 1000.0) / 2.0)**2)
+
     pertes = (b["l_a"] + b["l_r"]) * coeff_k_base * f_isol * dt_amb
     q_lh = pertes / (1.163 * dt_boucle)
     q_m3h = q_lh / 1000.0
@@ -300,10 +282,7 @@ for b in st.session_state.boucles:
         dr_mm = diams_mat[dr_lbl]
         for lbl_r, d_mm_r in diams_mat.items():
             _, v_test_r = calcul_pdc_mce(q_m3s, d_mm_r, 1.0, rug)
-            if 0.20 <= v_test_r <= 0.50:
-                dr_lbl, dr_mm = lbl_r, d_mm_r
-                break
-            elif v_test_r < 0.20:
+            if v_test_r <= 0.50:
                 dr_lbl, dr_mm = lbl_r, d_mm_r
                 break
     else:
@@ -314,16 +293,6 @@ for b in st.session_state.boucles:
     kvs_v, sym_v = tous_acc[v_nom]["kvs"], tous_acc[v_nom]["symbole"]
     dp_a, _ = calcul_pdc_mce(q_m3s, da_mm, b["l_a"], rug)
     dp_r, v_r = calcul_pdc_mce(q_m3s, dr_mm, b["l_r"], rug)
-    dp_res_tube = (dp_a + dp_r) * 1.25
-    dp_min_v = ((q_m3h / kvs_v)**2) / 0.0981
-
-    v_nom = b["vanne"] if b["vanne"] in tous_acc else next(iter(tous_acc))
-    kvs_v, sym_v = tous_acc[v_nom]["kvs"], tous_acc[v_nom]["symbole"]
-    pertes = (b["l_a"] + b["l_r"]) * coeff_k_base * f_isol * dt_amb
-    q_lh = pertes / (1.163 * dt_boucle)
-    q_m3h = q_lh / 1000.0
-    dp_a, _ = calcul_pdc_mce(q_m3h / 3600.0, da_mm, b["l_a"], rug)
-    dp_r, v_r = calcul_pdc_mce(q_m3h / 3600.0, dr_mm, b["l_r"], rug)
     dp_res_tube = (dp_a + dp_r) * 1.25
     dp_min_v = ((q_m3h / kvs_v)**2) / 0.0981
     lignes_calc.append({"nom": b["nom"], "mat": mat_nom, "l_a": b["l_a"], "da_lbl": da_lbl, "da_mm": da_mm, "l_r": b["l_r"], "dr_lbl": dr_lbl, "dr_mm": dr_mm, "nb_app": nb_app, "q_prob_ls": q_prob_ls, "v_puisage": v_puisage, "pertes": pertes, "q_lh": q_lh, "q_m3h": q_m3h, "v_r": v_r, "dp_res_tube": dp_res_tube, "dp_acc_col": 0.0, "dp_min_v": dp_min_v, "vanne": v_nom, "kvs": kvs_v, "vanne_sym": sym_v})
@@ -411,18 +380,23 @@ k2.metric("HMT Totale Pompe", f"{hmt_pompe_finale:.2f} mCE", f"{hmt_pompe_finale
 k3.metric("Boucle Défavorisée", lignes_calc[idx_defav]["nom"], f"PdC réseau : {lignes_calc[idx_defav]['dp_res']:.2f} mCE")
 k4.metric("Déperditions Réseau", f"{sum(x['pertes'] for x in lignes_calc) + pertes_collecteurs:.0f} W", f"ΔT boucle : {dt_boucle:.1f} K")
 
-sig_refresh = f"<!-- v_{len(acc_places)}_{sum(a['qte'] for a in acc_places)}_{len(lignes_calc)}_{cda_lbl}_{cdr_lbl} -->"
-html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_base_sans_acc) + sig_refresh
-components.html(html_interactif, height=520)
+sig_refresh = f"<!-- v_{len(acc_places)}_{sum(a['qte'] for a in acc_places)}_{len(lignes_calc)}_{cda_lbl}_{cdr_lbl}_{'_'.join(a['pos'] for a in acc_places)} -->"
+html_interactif = generer_svg_synoptique(lignes_calc, acc_places, col_info, idx_defav, q_tot_lh, hmt_pompe_finale) + sig_refresh
+components.html(html_interactif, height=555)
+
+cols_lentes = list((x["nom"] for x in lignes_calc if x["v_r"] < 0.20))
+if cols_lentes or col_info["v_ret"] < 0.20:
+    liste_alertes = cols_lentes + (list(("Collecteur Retour",)) if col_info["v_ret"] < 0.20 else list())
+    st.warning(f"⚠️ **Alerte Réglementaire NF DTU 60.11 (Risque stagnation / légionelles) :** Vitesse de bouclage inférieure à **0,20 m/s** détectée sur : **{', '.join(liste_alertes)}**. Réduisez le Ø retour ou resserrez le ΔT départ/retour.")
 
 tab_col, tab_acc, tab_cat, tab_chantier = st.tabs(list(("🏗️ 1. Colonnes & Appareils", "🔧 2. Accessoires Réseau", "⚙️ 3. Catalogue Fabricants", "📋 4. Renseignements Chantier")))
 
 with tab_col:
     top_c1, top_c2 = st.columns(list((3, 1)))
-    top_c1.caption("Configurez chaque colonne montante et son retour. Le diamètre Aller se calcule automatiquement selon les appareils sanitaires (NF DTU 60.11).")
+    top_c1.caption("Configurez chaque colonne montante et son retour. Les diamètres Aller et Retour se calculent selon le NF DTU 60.11.")
     if top_c2.button("➕ Ajouter une colonne", type="primary", use_container_width=True):
         num = len(st.session_state.boucles) + 1
-        st.session_state.boucles.append({"nom": f"Colonne {num}", "mat": "Cuivre", "l_a": 35.0, "mode_da": "Auto (DTU)", "da_manuel": "20x22 (Ø int 20 mm)", "dr": "14x16 (Ø int 14 mm)", "l_r": 35.0, "vanne": next(iter(st.session_state.cat_acc)), "appareils": {"Douche": 3, "Lavabo": 3}})
+        st.session_state.boucles.append({"nom": f"Colonne {num}", "mat": "Cuivre", "l_a": 35.0, "mode_da": "Auto (DTU)", "da_manuel": "20x22 (Ø int 20 mm)", "mode_dr": "Auto (DTU)", "dr": "14x16 (Ø int 14 mm)", "l_r": 35.0, "vanne": next(iter(st.session_state.cat_acc)), "appareils": {"Douche": 3, "Lavabo": 3}})
         st.rerun()
 
     cols_ui = st.columns(len(st.session_state.boucles))
@@ -512,17 +486,17 @@ with tab_col:
 
                 calc = lignes_calc[i]
                 badge_v = "✅" if 0.20 <= calc["v_r"] <= 0.50 else "⚠️"
-                pdc_mmce = calc['dp_res'] * 1000.0
-                st.info(f"**Débit :** `{calc['q_lh']:.1f} L/h` | **PdC :** `{calc['dp_res']:.3f} mCE` ({pdc_mmce:.0f} mmCE)\n\n**Kv :** `{calc['kv_req']:.2f}` ({calc['ouv']:.0f}%) | {badge_v} `v_ret={calc['v_r']:.2f} m/s`")
-
+                tours_est = (calc["ouv"] / 100.0) * 4.0
+                st.info(f"**Débit :** `{calc['q_lh']:.1f} L/h` | **PdC :** `{calc['dp_res']*9.81:.2f} kPa` ({calc['dp_res']:.3f} mCE)\n\n**Réglage :** `Kv={calc['kv_req']:.2f}` (~`{tours_est:.1f} tr` / `{calc['ouv']:.0f}%`) | {badge_v} `v={calc['v_r']:.2f} m/s`")
 
     if a_supprimer is not None:
         st.session_state.boucles.pop(a_supprimer)
         st.rerun()
+
 with tab_acc:
-    ca_left, ca_right = st.columns(list((1.2, 1)))
+    ca_left, ca_right = st.columns(list((1, 1.4)))
     with ca_left:
-        st.markdown("#### ➕ Ajouter un accessoire sur le synoptique")
+        st.markdown("#### ➕ Ajouter un accessoire sur le réseau")
         mode_acc = st.radio("Source", list(("Catalogue", "Manuel")), horizontal=True, key="m_acc_src")
         if mode_acc == "Catalogue":
             nom_sel = st.selectbox("Référence catalogue", liste_acc, key="sel_acc_pos")
@@ -531,18 +505,25 @@ with tab_acc:
             nom_sel = st.text_input("Désignation", "Clapet anti-retour", key="man_acc_nom")
             kvs_sel = st.number_input("Kvs", 0.1, 100.0, 4.5, 0.1, key="man_acc_kvs")
             sym_sel = st.selectbox("Symbole schématique", list(("Clapet A.R.", "Compteur", "Vanne équil.", "Vanne isol.")), key="man_acc_sym")
+        pos_sel = st.selectbox("Affectation réseau (Synchronisé PDF & Synoptique)", options_pos, key="pos_acc_new")
         qte_sel = st.number_input("Quantité", 1, 20, 1, 1, key="qte_acc_new")
-        if st.button("Poser sur le schéma (puis glisser à la souris)", type="primary"):
-            pct_auto = min(88, 15 + len(st.session_state.accessoires_reseau) * 15)
-            st.session_state.accessoires_reseau.append({"nom": nom_sel, "kvs": kvs_sel, "symbole": sym_sel, "pos": "Collecteur Général Retour", "pct": pct_auto, "qte": qte_sel})
+        if st.button("Poser sur le réseau", type="primary"):
+            pct_auto = min(88, 18 + len(st.session_state.accessoires_reseau) * 16)
+            st.session_state.accessoires_reseau.append({"nom": nom_sel, "kvs": kvs_sel, "symbole": sym_sel, "pos": pos_sel, "pct": pct_auto, "qte": qte_sel})
             st.rerun()
     with ca_right:
-        st.markdown("#### 📋 Accessoires installés sur le réseau")
+        st.markdown("#### 📋 Accessoires installés (Calculs & Export PDF)")
         acc_a_suppr = None
         for idx_a, acc in enumerate(st.session_state.accessoires_reseau):
-            r1, r2 = st.columns(list((4, 1)))
-            r1.write(f"• **{acc['nom']}** (Qté : {acc['qte']} | Kvs : {acc['kvs']})")
-            if r2.button("🗑️", key=f"rm_acc_{idx_a}"):
+            r1, r2, r3, r4 = st.columns(list((2.3, 1.8, 1.1, 0.5)))
+            r1.markdown(f"**{acc['nom']}** (x{acc['qte']})")
+            idx_p = options_pos.index(acc["pos"]) if acc["pos"] in options_pos else 0
+            new_p = r2.selectbox("Tronçon", options_pos, index=idx_p, key=f"sync_pos_{idx_a}", label_visibility="collapsed")
+            if new_p != acc["pos"]:
+                st.session_state.accessoires_reseau[idx_a]["pos"] = new_p
+                st.rerun()
+            r3.write(f"`{acc_places[idx_a]['dp']*9.81:.2f} kPa`")
+            if r4.button("🗑️", key=f"rm_acc_{idx_a}"):
                 acc_a_suppr = idx_a
         if acc_a_suppr is not None:
             st.session_state.accessoires_reseau.pop(acc_a_suppr)
@@ -587,3 +568,4 @@ with tab_chantier:
         st.session_state.chantier = {"nom_projet": n_proj, "adresse": n_adr, "moa": n_moa, "moe": n_moe, "redacteur": n_red, "indice": n_ind, "date_etude": n_dat, "observations": n_obs}
         st.success("Informations du chantier mises à jour !")
         st.rerun()
+
