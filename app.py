@@ -4,7 +4,6 @@ Lancement : streamlit run app.py. Importable sans lancer l'interface.
 
 from __future__ import annotations
 
-import base64
 import csv
 import hashlib
 import html
@@ -16,7 +15,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -1346,82 +1345,635 @@ NOTES = [
 ]
 
 
-def schematic(p, d):
-    """Schéma de principe vectoriel. Une liaison représente l'aller et le retour associés."""
-    N, ch, order, paths, leaves = hierarchy(p["nodes"])
-    byid = {r["id"]: r for r in d["rows"]} if d else {}
-    pos = {}
-    rows = 0
-
-    def layout(i, depth):
-        nonlocal rows
-        if not ch[i]:
-            y = 55 + rows * 110
-            rows += 1
-        else:
-            yy = [layout(j, depth + 1) for j in ch[i]]
-            y = (yy[0] + yy[-1]) / 2
-        pos[i] = (145 + depth * 265, y)
-        return y
-
-    roots = [j for j in order if not N[j]["parent"]]
-    ys = [layout(j, 0) for j in roots]
-    pos[""] = (-110, (ys[0] + ys[-1]) / 2)
-    width = max(x for x, y in pos.values()) + 230
-    height = rows * 110 + 10
+# Le SVG ne contient aucun script. Les actions sont liées par le composant Streamlit.
+def hydraulic_svg(p, d, selected=None, interactive=False):
+    """Distribution à retour direct. Les nœuds sont disposés par profondeur et par boucle."""
+    N, children, order, paths, leaves = hierarchy(p["nodes"])
+    rows = {r["id"]: r for r in d["rows"]} if d else {}
+    roots = [i for i in order if not N[i]["parent"]]
+    header = roots[0] if len(roots) == 1 and children[roots[0]] else None
+    starts = children[header] if header else roots
+    slots = [j for i in starts for j in leaves[i]]
+    coords = {i: 364 + 240 * k for k, i in enumerate(slots)}
+    depth = {i: len(paths[i]) - int(bool(header)) for i in order}
+    layers = max(depth.values())
+    base = 364 + 234 * (layers - 1)
+    width, height = 244 + 240 * len(slots), base + 92
+    red, gold, dark, muted = "#ce2332", "#e7aa09", "#172e41", "#506678"
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="Arial,sans-serif" aria-label="Réseau ECS à retour direct">',
+        """<defs>
+          <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><path d="M18 0H0V18" fill="none" stroke="#eaf0f5"/></pattern>
+          <linearGradient id="tank"><stop stop-color="#991327"/><stop offset=".4" stop-color="#e33a45"/><stop offset="1" stop-color="#981027"/></linearGradient>
+          </defs><rect width="100%" height="100%" fill="white"/><rect width="100%" height="100%" fill="url(#grid)"/>""",
+    ]
+    emit = out.append
     esc = html.escape
 
-    def label(x, y, t, col="#212f3d", sz=12):
-        return f'<text x="{x}" y="{y}" style="font: {sz}px sans-serif;fill:{col}">{esc(t)}</text>'
+    def text(x, y, value, size=12, col=dark, weight=400, anchor="start"):
+        emit(
+            f'<text x="{x}" y="{y}" text-anchor="{anchor}" font-size="{size}" fill="{col}" font-weight="{weight}">{esc(str(value))}</text>'
+        )
 
-    svg = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" style="background:white">'
-    ]
-    for i in order:
-        x, y = pos[i]
-        a, b = pos[N[i]["parent"]]
-        for off, color in [(-4, "#bf1830"), (4, "#157c89")]:
-            svg.append(
-                f'<path d="M {a+206} {b+off} H {x-27+off} V {y+off} H {x}" stroke="{color}" stroke-width="2" fill="none"/>'
-            )
-    b = pos[""][1]
-    svg.append(f'<rect x="7" y="{b-24}" width="90" height="48" rx="8" fill="#222e39"/>')
-    svg.append(label(17, b + 4, "Production", "#fff"))
-    for i in order:
+    def line(path, back=False, thin=False):
+        color = gold if back else red
+        dash = 'stroke-dasharray="8 5"' if back else ""
+        emit(
+            f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{2.4 if thin else 4}" stroke-linejoin="round" {dash}/>'
+        )
+
+    def dot(x, y, c):
+        emit(f'<circle cx="{x}" cy="{y}" r="4.3" fill="{c}"/>')
+
+    def target(i, action, label):
+        attrs = (
+            f' data-id="{esc(i)}" data-action="{action}" tabindex="0" role="button" aria-label="{esc(label)}"'
+            if interactive
+            else ""
+        )
+        emit(f"<g{attrs}><title>{esc(label)}</title>")
+
+    def pipe_name(b):
+        return f"{b['di']:g}/{b['de']:g}" if b["size"] == FREE else b["size"]
+
+    def short(value, n):
+        return value if len(value) <= n else value[: n - 1] + "…"
+
+    def card(i, x, y):
         n = N[i]
-        x, y = pos[i]
-        color = "#bd1630" if d and n["name"] == d["critical"] else "#bdcbd5"
-        svg.append(
-            f'<g><title>{esc(n["name"])}</title><rect x="{x}" y="{y-42}" width="206" height="84" rx="9" stroke="{color}" fill="#f7fafb"/>'
+        r = rows.get(i)
+        active = i == selected
+        crit = bool(d and d["critical"] == n["name"])
+        border = "#007d82" if active else ("#d5333d" if crit else "#a5b7c5")
+        emit(f'<g transform="translate({x-112} {y})">')
+        target(i, "select", "Sélectionner " + n["name"])
+        emit(
+            f'<rect width="224" height="{146 if interactive else 116}" rx="9" stroke="{border}" stroke-width="{2.6 if active else 1.3}" fill="white"/>'
         )
-        svg.append(label(x + 10, y - 21, n["name"][:24], sz=13))
-        if i in byid:
-            r = byid[i]
-            middle = f"Ø int. {r['a']['di']:g} / {r['r']['di']:g} mm  ·  {fmt(r['q'],1)} l/h"
-            bottom = f"REC {fmt(r['r']['t1'])} °C"
+        emit(
+            f'<path d="M2 28V10Q2 2 10 2H214Q222 2 222 10V28Z" fill="{"#dcf5f2" if active else "#edf3f7"}"/>'
+        )
+        display_name = short(n["name"], 18 if crit else 21)
+        text(10, 19, display_name, 12 if len(display_name) > 17 else 13, dark, 700)
+        if crit:
+            text(213, 19, "★", 15, red, 700, "end")
+        if r:
+            for side, mark, yy, color in [("a", "A", 47, red), ("r", "R", 69, "#895700")]:
+                b = r[side]
+                text(10, yy, mark, 12, color, 700)
+                text(26, yy, f"Ø{b['di']:g}/{b['de']:g}", 12, color, 700)
+                flow_label = (
+                    (fmt(r["draw"], 3) + " l/s" if r["draw"] else "—")
+                    if side == "a"
+                    else fmt(r["q"], 1) + " l/h"
+                )
+                text(143, yy, flow_label, 11.5, dark, 600, "end")
+                v = b["vp"] if side == "a" else b["v"]
+                bad = (
+                    (v is not None and v > n["vmax"] + EPS)
+                    if side == "a"
+                    else (
+                        (v < 0.20 - EPS or v > 0.50 + EPS)
+                        if len(leaves[i]) == 1
+                        else (v >= 1 or v > p["vmax_col"] + EPS)
+                    )
+                )
+                text(
+                    215,
+                    yy,
+                    (fmt(v, 3) + " m/s") if v is not None else "—",
+                    11.5,
+                    red if bad else dark,
+                    700,
+                    "end",
+                )
+            text(10, 89, "Aller en circulation", 11, muted)
+            text(214, 89, fmt(r["a"]["v"], 3) + " m/s", 11.5, muted, 600, "end")
+            text(10, 106, "Retour  " + fmt(r["r"]["t1"], 1) + " °C", 11, muted)
         else:
-            middle = f"A {n['a']['size']}   ·   R {n['r']['size']}"
-            bottom = f"Saisie REC {fmt(n['q'] or None)} l/h"
-        svg.append(label(x + 10, y, middle, "#354657"))
-        svg.append(label(x + 10, y + 19, bottom, "#057277"))
-        nr = len(n["equipment"])
-        svg.append(
-            label(x + 10, y + 34, f"{nr} accessoire(s)  ·  {len(n['ends'])} antenne(s)", "#687987", 10)
+            for s, mark, yy, col in [("a", "Aller", 47, red), ("r", "Retour", 68, "#895700")]:
+                text(10, yy, mark + "  " + short(pipe_name(n[s]), 15), 12, col, 700)
+                text(214, yy, fmt(n[s]["L"], 1) + " m", 12, muted, 500, "end")
+            text(10, 88, "Saisie • calcul suspendu", 11, "#92470c", 700)
+            text(10, 106, "REC  " + (fmt(n["q"], 1) + " l/h" if n["q"] else "libre"), 11, muted)
+        text(
+            214,
+            106,
+            short(n["a"]["mat"] if n["a"]["mat"] == n["r"]["mat"] else "Mixte", 15),
+            11,
+            muted,
+            600,
+            "end",
         )
-        svg.append("</g>")
-    return "".join(svg) + "</svg>"
+        emit("</g>")
+        if interactive:
+            for cmd, label, left, w in [
+                ("extend", "Prolonger", 6, 81),
+                ("parallel", "En parallèle", 90, 94),
+                ("delete", "Supprimer", 187, 31),
+            ]:
+                target(i, cmd, label + " · " + n["name"])
+                emit(
+                    f'<rect x="{left}" y="114" rx="5" width="{w}" height="26" fill="{"#ffebeb" if cmd=="delete" else "#e8f1f5"}"/>'
+                )
+                if cmd == "delete":
+                    emit(
+                        '<path d="M196 122H209 M200 120H205 M198 124L199 133H206L207 124 M202.5 124V131" fill="none" stroke="#b6192d" stroke-width="1.5"/>'
+                    )
+                else:
+                    text(left + w / 2, 131, "+ " + label, 11, dark, 700, "middle")
+                emit("</g>")
+        emit("</g>")
 
+    # Le retour coupe les départs avec un pont blanc, sans connexion hydraulique.
+    def bus(kids, origin, y):
+        xs = [coords[c] for c in kids]
+        a0, a1 = min(origin - 30, min(xs) - 30), max(origin - 30, max(xs) - 30)
+        b0, b1 = min(origin + 30, min(xs) + 30), max(origin + 30, max(xs) + 30)
+        line(f"M{a0} {y}H{a1}")
+        line(f"M{b0} {y+42}H{b1}", True)
+        for c in kids:
+            x = coords[c]
+            dot(x - 30, y, red)
+            dot(x + 30, y + 42, gold)
 
-def diagram_image(svg):
-    """Streamlit 1.68 filtre les balises SVG dans st.html. Conserver le défilement
-    dans un cadre HTML et confier le tracé au lecteur d'images du navigateur.
-    """
-    data = base64.b64encode(svg.encode("utf-8")).decode("ascii")
-    return (
-        '<div style="max-height:490px;overflow:auto;background:white;border:1px solid #dfe4ea;border-radius:12px">'
-        '<img alt="Synoptique ECS et retour de bouclage" style="display:block;max-width:none;width:auto;height:auto" '
-        f'src="data:image/svg+xml;base64,{data}"></div>'
+    def crossing(x, y):
+        emit(f'<path d="M{x} {y-8}v16" stroke="white" stroke-width="10"/>')
+        emit(f'<path d="M{x} {y-8}v16" stroke="{gold}" stroke-width="4"/>')
+
+    for i in reversed(order):
+        if children[i]:
+            coords[i] = (coords[children[i][0]] + coords[children[i][-1]]) / 2
+    bus(starts, 121, base)
+    line(f"M91 {base+42}H151", True)
+    # Production et circulateur commun.
+    emit(
+        f'<g transform="translate(24 {base-93})"><title>Production ECS</title>'
+        '<rect width="86" height="163" rx="34" fill="url(#tank)" stroke="#931126" stroke-width="1.6"/>'
     )
+    text(43, 48, "Production", 13, "white", 700, "middle")
+    text(43, 67, "ECS", 16, "white", 700, "middle")
+    emit(
+        '<circle cx="43" cy="106" r="13" fill="white" stroke="#394857" stroke-width="2"/><path d="M43 106l6 -7" stroke="#18283b" stroke-width="2"/>'
+    )
+    text(43, 139, fmt(p["start"], 1) + " °C", 12, "white", 700, "middle")
+    emit("</g>")
+    emit(
+        f'<g transform="translate(169 {base+42})"><title>Circulateur de bouclage</title><circle r="17" fill="#fff" stroke="{dark}" stroke-width="2"/><path d="M-12 0L9 -10V10Z" fill="{dark}"/></g>'
+    )
+    text(
+        169,
+        base + 78,
+        fmt(d["hmt"]) + " mCE" if d and d["hmt"] is not None else "HMT à vérifier",
+        11,
+        dark,
+        700,
+        "middle",
+    )
+    text(167, base + 24, fmt(d["total"], 1) + " l/h" if d else "Circulateur", 12, dark, 700, "middle")
+    emit(f'<path d="M153 {base-6}l12 6 -12 6Z" fill="{red}"/>')
+    if header:
+        card(header, 123, base - 346)
+        text(15, base - 175, "DÉPART COMMUN", 11, muted, 700)
+        text(
+            15,
+            base - 154,
+            "Aller  "
+            + fmt(N[header]["a"]["L"], 1)
+            + " m    /    Retour  "
+            + fmt(N[header]["r"]["L"], 1)
+            + " m",
+            11,
+        )
+        text(
+            15,
+            base - 132,
+            str(len(slots)) + " boucle(s)   ·   " + str(sum(N[header]["fixtures"].values())) + " app. locaux",
+            11,
+            muted,
+        )
+    else:
+        text(24, base - 211, "DÉPART PRODUCTION", 12, muted, 700)
+        text(24, base - 185, str(len(slots)) + " boucle(s)", 15, dark, 700)
+    for i in order:
+        if i == header:
+            continue
+        x = coords[i]
+        y = base - (depth[i] - 1) * 234
+        left, right = x - 30, x + 30
+        n = N[i]
+        target(
+            i,
+            "select",
+            "Tronçon "
+            + n["name"]
+            + " · "
+            + fmt(n["a"]["L"], 1)
+            + " m aller / "
+            + fmt(n["r"]["L"], 1)
+            + " m retour",
+        )
+        if children[i]:
+            top = y - 234
+            bus(children[i], x, top)
+            line(f"M{left} {y}V{top}")
+            line(f"M{right} {y+42}V{top+42}", True)
+            if len(children[i]) > 1:
+                emit(
+                    f'<path d="M{left} {top+34}v16" stroke="white" stroke-width="10"/><path d="M{left} {top+34}v16" stroke="{red}" stroke-width="4"/>'
+                )
+            cy = top + 65
+        else:
+            top = y - 181
+            cy = y - 346
+            line(f"M{left} {y}V{top}")
+            line(f"M{left} {top}H{right}V{y+42}", True)
+            count = sum(n["fixtures"].values())
+            for j in range(min(count, 3)):
+                yy = top + 27 + j * 25
+                line(f"M{left} {yy}h-36", thin=True)
+                dot(left - 36, yy, dark)
+            text(left - 35, top + 99, str(count) + " app.", 11, muted, 600, "middle")
+            text(x, top + 123, fmt(n["a"]["L"], 1) + " m", 11, muted, 500, "middle")
+            text(x, top + 142, fmt(n["r"]["L"], 1) + " m", 11, "#926310", 500, "middle")
+            emit(
+                f'<path d="M{left-6} {y-23}l6 -12 6 12Z" fill="{red}"/><path d="M{right-6} {top+38}l6 12 6 -12Z" fill="{gold}"/>'
+            )
+            v = n["valve"]
+            tint = dark if v["kind"] != MISSING else "#8b9ba8"
+            emit(
+                f'<g transform="translate({right} {y-43})"><title>{esc(v["kind"]+" "+v["name"])}</title><path d="M-9 -11H9L-9 11H9Z" fill="white" stroke="{tint}" stroke-width="2"/><path d="M0 0h15m0 -6v12" fill="none" stroke="{tint}" stroke-width="2"/></g>'
+            )
+            text(
+                right + 21,
+                y - 40,
+                ("À saisir" if v["kind"] == MISSING else ("Stat." if v["kind"] == STAT else "Therm.")),
+                10,
+                tint,
+                700,
+            )
+        crossing(right, y)
+        emit("</g>")
+        card(i, x, cy)
+    # Accessoires regroupés par sens. Les désignations et Kv sont consultables au survol.
+    for i in order:
+        for s, side in enumerate(SIDES):
+            items = [a for a in N[i]["equipment"] if a["side"] == side]
+            if not items:
+                continue
+            x = 218 if i == header else coords[i] + (30 if s else -30)
+            y = (
+                base + s * 42
+                if i == header
+                else base - (depth[i] - 1) * 234 + (22 if s else (-12 if children[i] else -102))
+            )
+            info = " • ".join(f"{e['count']} × {e['name']} (Kv {e['kv']:g})" for e in items)
+            target(i, "select", side + " · " + info)
+            emit(f'<circle cx="{x}" cy="{y}" r="10" fill="white" stroke="{dark}" stroke-width="1.6"/>')
+            text(x, y + 3.5, sum(a["count"] for a in items), 10, dark, 700, "middle")
+            emit("</g>")
+    text(
+        width - 14,
+        height - 13,
+        "ECS  ━  ALLER     /     REC  ┄  RETOUR     •     Ø INT./EXT. EN MM",
+        10,
+        muted,
+        700,
+        "end",
+    )
+    emit("</svg>")
+    return "".join(out)
+
+
+def map_defaults(p):
+    """Données minimales du panneau, sans exposer de projet éditable au navigateur."""
+    N, children, order, _, _ = hierarchy(p["nodes"])
+    return {
+        i: dict(
+            name=n["name"],
+            up=n["parent"],
+            parent=N[n["parent"]]["name"] if n["parent"] else "Production",
+            kids=[N[j]["name"] for j in children[i]],
+            q=n["q"],
+            draw=n["draw"],
+            fixtures=n["fixtures"],
+            count=sum(n["fixtures"].values()),
+            equipment=len(n["equipment"]),
+            ends=len(n["ends"]),
+            valve=n["valve"]["kind"],
+            **{
+                s: dict(
+                    L=n[s]["L"],
+                    size=n[s]["size"],
+                    mat=n[s]["mat"],
+                    options=list(dict.fromkeys([AUTO, *labels(n[s]["mat"]), n[s]["size"]])),
+                )
+                for s in ("a", "r")
+            },
+        )
+        for i, n in N.items()
+    }
+
+
+def map_command(study, event):
+    """Appliquer une seule édition sur une copie. Conserver les identifiants des autres branches."""
+    p = deepcopy(study)
+    nodes = p["nodes"]
+    N, kids, *_ = hierarchy(nodes)
+    i = event.get("id")
+    op = event.get("op")
+    require(isinstance(i, str) and i in N, "Sélection expirée.")
+    n = N[i]
+    parent = n["parent"]
+    require(op in ("edit", "parallel", "extend", "delete", "copy"), "Commande inconnue.")
+    if op == "delete":
+        require(len(nodes) > 1, "Conserver au moins un tronçon.")
+        require(event.get("accept") is True, "Confirmation de suppression requise.")
+        for c in kids[i]:
+            N[c]["parent"] = parent
+        nodes.remove(n)
+        selected = parent or (kids[i] or [nodes[0]["id"]])[0]
+    else:
+
+        def number(key, limit):
+            v = event.get(key)
+            require(
+                type(v) in (float, int) and math.isfinite(v) and 0 <= v <= limit,
+                "Valeur numérique invalide pour " + key + ".",
+            )
+            return float(v)
+
+        if op == "edit":
+            new = n
+        else:
+            require(len(nodes) < 300, "Le réseau est limité à 300 tronçons.")
+            if op == "copy":
+                new = deepcopy(n)
+                new["id"] = uid()
+                for e in new["equipment"] + new["ends"]:
+                    e["id"] = uid()
+            else:
+                new = segment("", i if op == "extend" else parent)
+                for side in ("a", "r"):
+                    new[side] = deepcopy(n[side])
+                    new[side]["zeta"] = 0.0
+                    if p["mode"] == CALC:
+                        new[side]["size"] = AUTO
+                if op == "extend" and not kids[i]:
+                    require(event.get("transfer") is True, "Confirmer le déplacement de la fin de boucle.")
+                    new["valve"], n["valve"] = n["valve"], valve()
+                    new["q"], n["q"] = n["q"], 0.0
+                    if event.get("move") is True:
+                        new["fixtures"], n["fixtures"] = n["fixtures"], new["fixtures"]
+                        new["ends"], n["ends"] = n["ends"], []
+                        new["draw"], new["min_a"] = n["draw"], n["min_a"]
+            nodes.append(new)
+        name = event.get("name")
+        require(isinstance(name, str) and 0 < len(name.strip()) <= 300, "Saisir un nom de tronçon.")
+        new["name"] = name.strip()
+        for side in ("a", "r"):
+            b = new[side]
+            b["L"] = number(side, 10000)
+            if op == "edit":
+                size = event.get(side + "size")
+                require(size in [AUTO, *labels(b["mat"]), b["size"]], "Tube indisponible.")
+                b["size"] = size
+        if op == "edit":
+            new["draw"] = number("draw", 1e7)
+            new["q"] = number("q", 1e6)
+        if op in ("edit", "parallel", "extend") and "fixtures" in event:
+            require(
+                isinstance(event["fixtures"], dict) and set(event["fixtures"]) == set(APPS),
+                "Liste des appareils invalide.",
+            )
+            require(op != "extend" or kids[i], "Vérifier le transfert des appareils.")
+            new["fixtures"] = deepcopy(event["fixtures"])
+            if op != "edit":
+                new["draw"] = number("draw", 1e7)
+                new["q"] = number("q", 1e6)
+        selected = new["id"]
+    validate_schema(p)
+    hierarchy(nodes)
+    return p, selected
+
+
+MAP_HTML = """
+<section id="hydro">
+ <div class="tools">
+  <strong>Synoptique</strong>
+  <button id="edit" title="Saisie rapide du tronçon sélectionné">Modifier</button>
+  <button id="copy" title="Copier les données locales en parallèle">Dupliquer</button>
+  <button id="undo">Annuler</button>
+  <span class="space"></span>
+  <button id="less" aria-label="Réduire">−</button><button id="fit" title="Adapter à la largeur">Ajuster</button><button id="more" aria-label="Agrandir">+</button>
+  <button id="overview">Vue globale</button><button id="focusNode">Centrer</button>
+ </div>
+ <div class="key"><b class="red">━ Aller au puisage</b><b class="yellow">┅ Retour de boucle</b><span>Ø intérieur / extérieur en mm</span><span>★ Boucle déterminante</span></div>
+ <div class="screen"><div id="canvas"></div></div>
+ <div id="note" role="status"></div>
+ <div id="veil" hidden>
+  <form id="box">
+   <h3 id="title"></h3><div id="explain"></div><div id="inputs"></div>
+   <div id="alert" role="alert"></div>
+   <div class="end"><button type="button" id="cancel">Fermer</button><button type="submit" id="submit"></button></div>
+  </form>
+ </div>
+</section>
+"""
+MAP_CSS = """
+#hydro{background:white;color:#163047;font:14px/1.35 Arial,sans-serif;position:relative;border:1px solid #c9d6df;border-radius:12px;overflow:hidden}
+*{box-sizing:border-box}
+.tools,.key,.end{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tools{padding:10px 12px 6px}
+.tools strong{font-size:17px;margin-right:8px}
+.space{flex:1}
+button,input,select{font:inherit;border:1px solid #c7d4df;border-radius:6px;color:#163047;background:white;min-width:0;padding:7px 10px}
+button{font-weight:600;cursor:pointer;font-size:13px}
+button:hover{background:#e8f4f4;border-color:#22848b}
+button:disabled{opacity:.42;cursor:default}
+button:focus-visible,input:focus,select:focus{outline:2px solid #00868a}
+#edit,#submit{background:#096d70;color:white;border-color:#096d70}
+#submit.danger{background:#b2152f;border-color:#b2152f}
+.key{padding:4px 13px 10px;gap:5px 18px;font-size:12px;color:#476176}
+.red{color:#bb1e30}.yellow{color:#845b00}
+.screen{overflow:auto;max-height:560px;border-block:1px solid #dde7ed;overscroll-behavior-x:contain}
+svg{display:block;max-width:none;user-select:none;margin:0 auto}
+g[data-action]{cursor:pointer}
+g[data-action]:hover>rect,g[data-action]:focus>rect{stroke:#087579;stroke-width:2;fill:#edfafa}
+g[data-action=delete]:hover>rect{fill:#ffced1;stroke:#b2152f}
+g[data-action]:hover>path{filter:brightness(.85)}
+#note{font-size:13px;background:#f3f8fa;color:#214258;padding:9px 13px;overflow-wrap:anywhere}
+#veil[hidden]{display:none}
+#veil{position:absolute;inset:0;background:#101e3466;display:flex;align-items:center;justify-content:center;z-index:5;padding:10px}
+#box{background:white;padding:18px;border-radius:12px;width:min(470px,100%);box-shadow:0 12px 32px #112c4430;max-height:100%;overflow:auto}
+h3{margin:0 0 8px;font-size:18px;overflow-wrap:anywhere}
+#explain{font-size:13px;color:#41596b;white-space:pre-line;overflow-wrap:anywhere}
+#inputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600}
+.wide{grid-column:span 2}
+label.tick{display:block;font-weight:400}
+input,select{width:100%;font-size:14px;font-weight:400}
+input[type=checkbox]{width:auto;margin:0 7px 0 0}
+.end{justify-content:flex-end}
+.appliances{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:8px}
+summary{font-size:13px;font-weight:600;cursor:pointer;color:#096d70}
+#alert{color:#ae1631;font-size:13px;margin:8px 0}
+"""
+MAP_JS = r"""
+export default function({data,parentElement,setTriggerValue}) {
+ const el = s => parentElement.querySelector(s);
+ const root=el('#hydro'), canvas=el('#canvas'), frame=el('.screen'), tools=el('.tools');
+ const previous=root.view || {};
+ const changed=previous.id !== data.selected || previous.project !== data.project;
+ const view=root.view={id:data.selected,project:data.project,z:previous.z||0};
+ // Le SVG est entièrement construit côté serveur. Les libellés sont échappés en Python.
+ canvas.innerHTML=data.svg;
+ const svg=el('svg'), W=svg.viewBox.baseVal.width, H=svg.viewBox.baseVal.height;
+ const selected=data.nodes[data.selected];
+ let pending=false;
+ function send(op,id,values={}) {
+   if(pending)return;
+   pending=true;
+   el('#note').textContent="Actualisation du réseau…";
+   setTriggerValue('command',{op,id,revision:data.revision,...values});
+ }
+ function center(){
+   const obj=Array.from(svg.querySelectorAll('[data-action=select]')).find(e=>e.dataset.id===data.selected && e.querySelector('rect'));
+   if(!obj)return;
+   const box=obj.getBoundingClientRect(), r=frame.getBoundingClientRect();
+   frame.scrollLeft+=box.left-r.left-(r.width-box.width)/2;
+   frame.scrollTop+=box.top-r.top-(r.height-box.height)/2;
+   if(!data.nodes[data.selected].up)frame.scrollTop=frame.scrollHeight;
+ }
+ function zoom(z){
+   view.z=z;
+   const k=z || Math.min(1.12,Math.max(.82,(frame.clientWidth-2)/W));
+   svg.style.width=(W*k)+'px'; svg.style.height=(H*k)+'px';
+   el('#fit').textContent=Math.round(k*100)+' %';
+   return k;
+ }
+ let k=zoom(view.z);
+ const resize=new ResizeObserver(()=>{if(frame.clientWidth>0)k=zoom(view.z)});
+ resize.observe(frame);
+ el('#less').onclick=()=>{k=zoom(Math.max(.24,k/1.2));center()};
+ el('#more').onclick=()=>{k=zoom(Math.min(2.5,k*1.2));center()};
+ el('#fit').onclick=()=>{k=zoom(Math.max(.1,Math.min(1.12,(frame.clientWidth-2)/W)));center()};
+ el('#overview').onclick=()=>{k=zoom(Math.min(1.12,(frame.clientWidth-2)/W,552/H));};
+ el('#focusNode').onclick=()=>{if(k<.73)k=zoom(0);center()};
+ el('#undo').disabled=!data.undo;
+ el('#undo').onclick=()=>send('undo',data.selected);
+ el('#undo').title="Annuler la dernière modification du schéma, avant toute nouvelle saisie";
+ el('#note').textContent=selected.name+"  •  Alimenté par "+selected.parent+"  •  "+(data.valid?"Cliquer sur un tronçon puis sur Modifier. Un second clic sur le même tronçon ouvre la saisie.":"Calcul suspendu. Compléter les données signalées en haut de page.");
+ el('#veil').hidden=true;
+ const modal=el('#veil'), box=el('#box');
+ const close=()=>{modal.hidden=true;frame.inert=tools.inert=false};
+ close();
+ el('#cancel').onclick=close;
+ modal.onkeydown=e=>{if(e.key==='Escape')close()};
+ modal.onclick=e=>{if(e.target===modal)close()};
+ function dialog(op,id){
+   const n=data.nodes[id], fields=el('#inputs'), submit=el('#submit');
+   const kids=n.kids.length, end=op==='extend'&&!kids;
+   const del=op==='delete', edit=op==='edit';
+   const title={delete:"Supprimer",extend:"Prolonger",parallel:"Ajouter en parallèle",copy:"Dupliquer",edit:"Modifier"};
+   let info="";
+   if(del){
+     info="Ce tronçon et ses données locales seront retirés ("+n.count+" appareils, "+n.ends+" antennes, "+n.equipment+" lignes d’accessoires).";
+     if(kids)info+="\nLes branches "+n.kids.join(", ")+" seront raccordées à "+n.parent+". Les longueurs ne sont pas additionnées. Vérifier les débits et les raccordements.";
+     if(Object.keys(data.nodes).length===1) info="Le réseau doit conserver au moins un tronçon.";
+   }
+   if(op==='parallel') info="Nouvelle branche alimentée par "+n.parent+", comme "+n.name+".";
+   if(op==='extend')info="Le nouveau tronçon partira de l’extrémité de "+n.name+"."+(end?" La vanne terminale et le débit de boucle seront transférés à la nouvelle extrémité.":" Les autres branches restent raccordées.");
+   if(op==='copy')info="Copie en parallèle des seules données locales, y compris les appareils, les accessoires et les réglages. Vérifier les valeurs reprises.";
+   if(edit)info="Ø intérieur / extérieur en mm. REC à 0 pour un débit libre en dimensionnement. Sur un collecteur, le REC saisi sert au contrôle.";
+   if(op==='parallel'||op==='extend')info+="\nVérifier les longueurs préremplies. Matériaux et isolation repris. "+(data.auto?"Diamètres automatiques.":"Diamètres repris à vérifier.")+" Compléter les données dans Tronçons.";
+   el('#title').textContent=title[op]+" · "+n.name;
+   el('#explain').textContent=info;
+   fields.replaceChildren();
+   el('#alert').textContent="";
+   let controls={};
+   function field(key,label,value,type='text',options=[]){
+     const l=document.createElement('label'), c=document.createElement(type==='select'?'select':'input');
+     l.textContent=label;
+     if(type==='select'){
+       options.forEach(s=>c.add(new Option(s,s)));
+     } else c.type=type;
+     if(type==='checkbox'){l.className='tick wide'; c.checked=value;l.prepend(c)}
+     else{c.value=value;c.required=true;l.append(c)}
+     if(type==='number'){c.min=0;c.step='any'}
+     if(key==='name'){c.maxLength=300;l.className='wide'}
+     controls[key]=c;fields.append(l);
+   }
+   if(!del){
+     const used=Object.values(data.nodes).map(r=>r.name.trim().toLowerCase());
+     let idx=1;while(used.includes('tr'+idx))idx++;
+     field('name',"Nom du tronçon",edit?n.name:'TR'+idx);
+     field('a','Longueur aller (m)',n.a.L,'number');
+     field('r','Longueur retour (m)',n.r.L,'number');
+     if(edit){
+        field('asize','Aller · '+n.a.mat,n.a.size,'select',n.a.options);
+        field('rsize','Retour · '+n.r.mat,n.r.size,'select',n.r.options);
+        field('draw','Puisage de projet (l/s)',n.draw,'number');
+        field('q','REC (l/h)',n.q,'number');
+     }
+     if(edit || op==='parallel' || (op==='extend' && kids)){
+       if(!edit){
+         field('draw','Puisage de projet (l/s)',0,'number');
+         field('q','REC (l/h)',0,'number');
+       }
+       const details=document.createElement('details'), summary=document.createElement('summary');
+       details.className='wide';
+       summary.textContent='Appareils de ce tronçon'+(edit?' ('+n.count+')':' • à renseigner si puisage automatique');
+       details.append(summary);
+       const grid=document.createElement('div');grid.className='appliances';details.append(grid);
+       fields.append(details);
+       Object.entries(n.fixtures).forEach(([name,qty])=>{
+         const key='dev_'+name;
+         field(key,name,edit?qty:0,'number');
+         const c=controls[key];c.step=1;c.max=100000;
+         grid.append(c.parentElement);
+       });
+     }
+     if(end)field('move','Transférer aussi les appareils et antennes en bout de ligne avec les données de puisage',true,'checkbox');
+   }
+   submit.textContent=del?"Confirmer la suppression":edit?"Appliquer":"Créer le tronçon";
+   submit.className=del?'danger':'';
+   submit.disabled=del?Object.keys(data.nodes).length===1:!edit&&Object.keys(data.nodes).length>=300;
+   if(!del && submit.disabled)el('#alert').textContent="Limite de 300 tronçons atteinte.";
+   box.onsubmit=e=>{
+     e.preventDefault();
+     const obj={accept:del,transfer:end};
+     for(const [key,c] of Object.entries(controls))obj[key]=c.type==='checkbox'?c.checked:c.type==='number'?c.valueAsNumber:c.value.trim();
+     for(const key of Object.keys(obj)){
+       if(key.startsWith('dev_')){
+         if(!obj.fixtures)obj.fixtures={};
+         obj.fixtures[key.slice(4)]=obj[key];delete obj[key];
+       }
+     }
+     if(!del&&(!obj.name||Object.entries(data.nodes).some(([j,m])=>(!edit||id!==j)&&m.name.trim().toLowerCase()===obj.name.toLowerCase()))){
+       el('#alert').textContent="Donner un nom unique au tronçon.";return;
+     }
+     close();send(op,id,obj);
+   };
+   frame.inert=tools.inert=true;modal.hidden=false;box.scrollTop=0;
+   if(window.innerHeight<root.clientHeight+350)root.scrollIntoView({block:'center',behavior:'instant'});
+   (del?el('#cancel'):controls.name).focus({preventScroll:true});
+ }
+ el('#edit').onclick=()=>dialog("edit",data.selected);
+ el('#copy').onclick=()=>dialog("copy",data.selected);
+ function act(e){
+   const item=e.target.closest('g[data-action]'); if(!item)return;
+   const {action,id}=item.dataset;
+   if(action==='select'){
+     if(id===data.selected)dialog("edit",id);else send('select',id);
+   } else dialog(action,id);
+ }
+ svg.onclick=act;
+ svg.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();act(e)}};
+ const raf=requestAnimationFrame(()=>{if(changed)center()});
+ return ()=>{resize.disconnect();cancelAnimationFrame(raf)};
+}
+"""
 
 
 def diagnostics(p):
@@ -1456,6 +2008,7 @@ def main():
     st.markdown(
         """<style>
     .block-container{padding-top:2rem;padding-bottom:3rem;max-width:1640px}
+    @media(min-width:1050px){.block-container{padding-left:2.1rem;padding-right:2.1rem}}
     .hero{background:#202c37;color:white;padding:18px 23px;border-radius:12px;border-bottom:4px solid #c51832;display:flex;align-items:center;justify-content:space-between;gap:12px}
     .hero strong{font-size:23px;line-height:1.4}.hero small{color:#d5e0e7}
     .brand{font-weight:bold;font-size:25px;padding:2px 12px;border-radius:6px;background:white;color:#1b2835}
@@ -1564,6 +2117,7 @@ def main():
                             "Exemple 3 colonnes": demonstration,
                             "Trame Vitré à compléter": vitre,
                         }[src]()
+                    state.pop("hydro_undo", None)
                     replace(data)
                     st.rerun()
                 except (ValueError, TypeError, OverflowError, RecursionError) as err:
@@ -1645,7 +2199,7 @@ def main():
         st.caption(
             f"Point froid au retour de {d['point']}   /   Chemin déterminant vers {d['critical']}   /   {d['iterations']} passe(s)   /   Étude {d['reference']}"
         )
-        with st.expander("Écarts, réserves et conseils", expanded=bool(d["issues"])):
+        with st.expander("Écarts, réserves et conseils", expanded=False):
             for key, tag in [("issues", "Écart"), ("limits", "Réserve"), ("warnings", "Conseil")]:
                 for item in d[key]:
                     st.text(tag + " • " + item)
@@ -1663,10 +2217,67 @@ def main():
         type="primary",
         key=k("json"),
     )
+
+    # Les événements sont consommés avant le calcul afin d'éviter une image de retard.
+    def diagram_changed():
+        evt = state["hydro_map"].get("command")
+        if not isinstance(evt, dict):
+            return
+        try:
+            current = state.study
+            stamp = fingerprint(current)
+            require(
+                evt.get("revision") == state.generation + "-" + stamp,
+                "Étude actualisée entre-temps. Réessayer la commande.",
+            )
+            ids = [t["id"] for t in current["nodes"]]
+            choice = evt.get("id")
+            require(choice in ids, "Le tronçon sélectionné a changé.")
+            op = evt.get("op")
+            if op == "select":
+                state.selection = choice
+                state[state.generation + "-node"] = choice
+            elif op == "undo":
+                snap = state.get("hydro_undo")
+                require(snap and snap[0] == stamp, "Annulation indisponible après modification des données.")
+                replace(snap[1], snap[2])
+                state.pop("hydro_undo", None)
+            else:
+                changed, selected = map_command(current, evt)
+                state.hydro_undo = (fingerprint(changed), current, state.selection)
+                replace(changed, selected)
+        except (InputError, TypeError, KeyError, ValueError) as err:
+            state.message = str(err)
+
+    try:
+        hydromap = st.components.v2.component("rihet_hydraulic", html=MAP_HTML, css=MAP_CSS, js=MAP_JS)
+        stamp = fingerprint(p)
+        if state.get("hydro_undo") and state.hydro_undo[0] != stamp:
+            state.pop("hydro_undo", None)
+        hydromap(
+            data=dict(
+                svg=hydraulic_svg(p, d, state.selection, True),
+                nodes=map_defaults(p),
+                selected=state.selection,
+                project=state.generation,
+                revision=state.generation + "-" + stamp,
+                undo=bool(state.get("hydro_undo")),
+                auto=p["mode"] == CALC,
+                valid=bool(d),
+            ),
+            key="hydro_map",
+            on_command_change=diagram_changed,
+        )
+    except InputError as err:
+        st.warning("Synoptique en attente. " + str(err))
+
     net, plan, results, org, info = st.tabs(
-        ["Tronçons", "Synoptique", "Calculs et PDF", "Pompe et catalogue", "Affaire et méthode"]
+        ["Tronçons", "Export du synoptique", "Calculs et PDF", "Pompe et catalogue", "Affaire et méthode"]
     )
     with net:
+        st.caption(
+            "Sélectionnez le tronçon sur le dessin ou dans la liste. Prolonger ajoute un tube à sa suite. En parallèle crée une branche alimentée au même endroit."
+        )
         byid = {n["id"]: n for n in nodes}
         sc, btn1, btn2 = st.columns([3, 1, 1], vertical_alignment="bottom")
         sc.selectbox(
@@ -1686,14 +2297,32 @@ def main():
                 count += 1
             return "TR" + str(count)
 
-        if btn1.button("Ajouter en aval", key=k("child"), disabled=len(nodes) >= 300):
-            new = segment(free(), i)
-            nodes.append(new)
-            refresh(new["id"])
-        if btn2.button("Ajouter en parallèle", key=k("sibling"), disabled=len(nodes) >= 300):
-            new = segment(free(), n["parent"])
-            nodes.append(new)
-            refresh(new["id"])
+        # Les raccourcis sous le plan conservent les mêmes règles que ses boutons.
+        def add_section(op):
+            try:
+                changed, selected = map_command(
+                    p, dict(op=op, id=i, name=free(), a=n["a"]["L"], r=n["r"]["L"], transfer=True, move=True)
+                )
+                state.hydro_undo = (fingerprint(changed), p, state.selection)
+                replace(changed, selected)
+                st.rerun()
+            except InputError as err:
+                st.warning(str(err))
+
+        if btn1.button(
+            "Prolonger",
+            key=k("child"),
+            disabled=len(nodes) >= 300,
+            help="Reprend les longueurs. En bout de boucle, déplace les appareils, les antennes, la vanne et le débit à la nouvelle extrémité. Pour personnaliser, utiliser le dessin.",
+        ):
+            add_section("extend")
+        if btn2.button(
+            "Ajouter en parallèle",
+            key=k("sibling"),
+            disabled=len(nodes) >= 300,
+            help="Reprend les longueurs, le matériau et l’isolation. Renseigner les appareils du nouveau tronçon.",
+        ):
+            add_section("parallel")
         parented = any(t["parent"] == i for t in nodes)
         desc = {i}
         for _ in range(len(nodes)):
@@ -1708,7 +2337,7 @@ def main():
         with a:
             field(n, "name", "Nom unique", i)
         with b:
-            field(n, "parent", "Raccordé en aval de", i, options=options, show=display)
+            field(n, "parent", "Alimenté par", i, options=options, show=display)
         with c:
             field(
                 n,
@@ -1908,13 +2537,12 @@ def main():
                 st.caption("Réaffecter les descendants avant suppression.")
 
     with plan:
-        st.subheader("Réseau à retour direct")
+        st.subheader("Schéma hydraulique à retour direct")
         st.caption(
-            "Rouge : aller ECS. Vert : retour. Cadre rouge sur le chemin déterminant. Modifier les raccordements dans Tronçons. Défilement horizontal et vertical disponible."
+            "Le fichier SVG reprend le dessin et les valeurs affichées, sans les boutons. Les pastilles numérotées sur les tubes regroupent les accessoires. La note PDF conserve son schéma de raccordement."
         )
         try:
-            drawing = schematic(p, d)
-            st.html(diagram_image(drawing))
+            drawing = hydraulic_svg(p, d)
             st.download_button(
                 "Télécharger le synoptique (SVG)",
                 drawing.encode("utf-8"),
