@@ -16,7 +16,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -1645,6 +1645,247 @@ def pressure_breakdown(p, d):
 RIHET_LOGO = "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QHNz87///epVV12xd+/ehDhVRZFBXWqh15n3zW+++TdXXXXlwoXPWuASVEMvdRNQHsT48ROGDx8BaTySKbbs16//DTf84u6779L71qidL/61tbV10aJFkUhWdnbWDTfc2LNnT58sL/WH159T19/t17/+VXNz88svL9q7d69PEGINYIUTOZgxY8akSZO6GuFLSkpOPvnkO++8Q8OUqiSknO8XX3yBMRaNmkVFxRdccIFV2afneEqja455iNfs2rXr/vvv59xkjD355P+1tLRQBeNAt69HO5pbF/ft22/06DE+93EmER4AiotLrrjiyoceepBqEI7C0GlOWj377DPnnvsDH62MSfwACoWqqanps88++/TTTxwkyN27dy9YsEBqoEUJDD0YAwqwMmvWrIkTJ0J6j6QJX3zppZc99NCDqXLHGWPnnDNHqu5KSPFT+PGrV6+aN+/+Dz/8YMuWLXpQeZXYmiupkwVDhw6dNWtWZWVlmhM+eS8zNzd39uyzNPE7/2EyxhjnEA6HffyWA9ZSjOJUAFi9evWiRS9t3rwZTddKbXxUMCz0oBYhdRgAHH/8CSlv/5FehC8sLLzlllsjkYieA3ySv3fvPs6tfHrwoD1OhbKmPsBA9ysDKjwsWTOHHnrYscce27dv365MeAAIh8PHH3+CYRgo21E94NQYAAB897tneHaPVG0rzrnY3VYthFJjumpHYgoETxONIOLE5hVXXHnQQQdDJox2ET47O/v+++cdfvh0i1nVPL3TE1GzLawPc+bM8W8Gq/VPVCxFo799VuRpmttIEcOxY8eWlJRkxFFZSAma9COPPFpSUgIKZIS9NHJFlFeg25PbJfPNZVejDe9AySWqlXqa845UsFb8Ztiw4ffcc6/TBLFbED4nJ6eystJhejc/cWs/oGrVoVOfPn1DobBvbpfLrahAHmqXoQl7Pz370L1ifcjOzp479y9jxoyBzBmpyR0999wLBx10UCQSoUBDqOy19eG+++b27t3bP8erSMMau0yDcitSFA08iDJG2mHim06aNKVHjx6ZIuRTSXgAeP75F8ePnyA2hcJg1/EmGsOGDU2o9SWFb0gVgGvMfqpXkXvmFGixwTnPzc2/6667PAOOXZbwAPDQQ/PHjx+vLX+T7WfTNDlnieRouGQlqLwuVYigWLGaqj2Qa+tMAK6ewQYAC2V02bJlaXhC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"
 
 
+def _pipe_path(canvas, data):
+    """Tracés internes du synoptique. Les courbes quadratiques sont converties en cubiques PDF."""
+    parts = iter(re.findall(r"[A-Za-z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][+-]?\d+)?", data))
+    path = canvas.beginPath()
+    x = y = sx = sy = 0.0
+    command = ""
+    for token in parts:
+        if token.isalpha():
+            command = token
+            if token.upper() == "Z":
+                path.close()
+                x, y = sx, sy
+                continue
+            token = next(parts)
+        relative = command.islower()
+        cmd = command.upper()
+        dx, dy = (x, y) if relative else (0.0, 0.0)
+        if cmd == "V":
+            y = float(token) + dy
+            path.lineTo(x, y)
+        elif cmd == "H":
+            x = float(token) + dx
+            path.lineTo(x, y)
+        elif cmd in ("M", "L"):
+            x, y = float(token) + dx, float(next(parts)) + dy
+            if cmd == "M":
+                path.moveTo(x, y)
+                sx, sy = x, y
+                command = "l" if relative else "L"
+            else:
+                path.lineTo(x, y)
+        elif cmd == "Q":
+            a, b = float(token) + dx, float(next(parts)) + dy
+            u, v = float(next(parts)) + dx, float(next(parts)) + dy
+            path.curveTo((x + 2 * a) / 3, (y + 2 * b) / 3, (u + 2 * a) / 3, (v + 2 * b) / 3, u, v)
+            x, y = u, v
+        else:
+            raise ValueError("Commande de tracé non prise en charge : " + cmd)
+    return path
+
+
+def _map_windows(root, width, height, area, room):
+    """Plan intégral, puis agrandissements A4 uniquement si le texte serait trop petit."""
+    yield (0, 0, width, height)
+    if min(area / width, room / height) >= 0.69:
+        return
+    # Une fenêtre tient quatre colonnes du dessin. Les cases sont regroupées
+    # par position réelle, y compris les collecteurs centrés entre deux colonnes.
+    cards = []
+    for group in root:
+        if group.get("data-panel") == "section":
+            x, y = map(float, group.get("transform")[10:-1].split())
+            cards.append((x, y))
+    while cards:
+        y0 = min(y for x, y in cards)
+        x0 = min(x for x, y in cards if y <= y0 + 116)
+        left = max(0, min(x0 - 8, width - 964))
+        top = max(0, min(y0 - 18, height - 532))
+        right, bottom = min(width, left + 964), min(height, top + 532)
+        # Recaler une vue proche de la chaufferie sur le bas du dessin.
+        if 0 < height - bottom < 64 and height - 532 <= y0 - 2:
+            top, bottom = height - 532, height
+        remaining = [
+            (x, y)
+            for x, y in cards
+            if not (left <= x and x + 224 <= right and top <= y and y + 116 <= bottom)
+        ]
+        require(len(remaining) < len(cards), "Agrandissement du synoptique impossible.")
+        yield (left, top, right, bottom)
+        cards = remaining
+
+
+def _map_drawing(svg, area, room):
+    """Rendu vectoriel du SVG interne uniquement. Aucun fichier ni service externe."""
+    from xml.etree import ElementTree as ET
+    from reportlab.platypus import Flowable
+    from reportlab.lib.colors import toColor
+
+    root = ET.fromstring(svg)
+    w, h = float(root.get("width")), float(root.get("height"))
+    windows = list(_map_windows(root, w, h, area, room))
+
+    def tag(el):
+        return el.tag.rsplit("}", 1)[-1]
+
+    tank = root.find(".//{*}linearGradient[@id='tank']")
+    colors = [toColor(stop.get("stop-color")) for stop in tank]
+    offsets = [float(stop.get("offset", 0)) for stop in tank]
+    step = int(root.find(".//{*}pattern").get("width"))
+    grid_color = toColor(root.find(".//{*}pattern/{*}path").get("stroke"))
+
+    from functools import lru_cache
+
+    @lru_cache(maxsize=64)
+    def color(value):
+        if len(value) == 4 and value.startswith("#"):
+            value = "#" + "".join(ch * 2 for ch in value[1:])
+        return toColor(value)
+
+    # Chaque zone hors champ est écartée avant la conversion, sans masquer les collecteurs.
+    regions = {el: tuple(map(float, el.get("data-region").split())) for el in root if el.get("data-region")}
+
+    class Plan(Flowable):
+        def __init__(self, box):
+            super().__init__()
+            self.width, self.height = area, room
+            self.box = box
+
+        def draw(self):
+            c = self.canv
+            left, top, right, bottom = self.box
+            scale = min(area / (right - left), room / (bottom - top))
+            c.saveState()
+            c.translate((area - (right - left) * scale) / 2, (room + (bottom - top) * scale) / 2)
+            c.scale(scale, -scale)
+            c.translate(-left, -top)
+            clip = c.beginPath()
+            clip.rect(left, top, right - left, bottom - top)
+            c.clipPath(clip, stroke=0, fill=0)
+            c.setLineJoin(1)
+
+            def visit(el):
+                kind = tag(el)
+                if kind in ("title", "defs"):
+                    return
+                attr = el.get
+                if kind == "g":
+                    move = attr("transform")
+                    if move:
+                        tx, ty = map(float, move[10:-1].split())
+                        # Les encadrés coupés en bord d’agrandissement figurent
+                        # en entier sur une autre feuille et sur le plan général.
+                        if attr("data-panel") == "section" and not (
+                            left <= tx and tx + 224 <= right and top <= ty and ty + 116 <= bottom
+                        ):
+                            return
+                        c.saveState()
+                        c.translate(tx, ty)
+                    for child in el:
+                        visit(child)
+                    if move:
+                        c.restoreState()
+                    return
+
+                def num(key, default=0):
+                    return float(attr(key, default))
+
+                x, y = num("x"), num("y")
+                fill, stroke = attr("fill", "black"), attr("stroke", "none")
+                if fill == "url(#grid)":
+                    c.setStrokeColor(grid_color)
+                    c.setLineWidth(1)
+                    if scale > 0.17:
+                        c.lines(
+                            [
+                                (i, top, i, bottom)
+                                for i in range(math.ceil(left / step) * step, math.ceil(right), step)
+                            ]
+                            + [
+                                (left, j, right, j)
+                                for j in range(math.ceil(top / step) * step, math.ceil(bottom), step)
+                            ]
+                        )
+                    return
+                if fill not in ("none", "url(#tank)"):
+                    c.setFillColor(color(fill))
+                if stroke != "none":
+                    c.setLineWidth(num("stroke-width", 1))
+                    c.setStrokeColor(color(stroke))
+                    c.setDash([float(v) for v in attr("stroke-dasharray", "").split()])
+                if kind == "text":
+                    value = el.text or ""
+                    size = num("font-size", 12)
+                    c.saveState()
+                    c.translate(x, y)
+                    c.scale(1, -1)
+                    if value == "★":
+                        pts = [
+                            (
+                                math.cos(math.pi / 2 + i * math.pi / 5) * r * size - size * 0.5,
+                                math.sin(math.pi / 2 + i * math.pi / 5) * r * size + size * 0.36,
+                            )
+                            for i, r in enumerate([0.48, 0.21] * 5)
+                        ]
+                        star = c.beginPath()
+                        star.moveTo(*pts[0])
+                        for pt in pts[1:]:
+                            star.lineTo(*pt)
+                        star.close()
+                        c.drawPath(star, fill=1, stroke=0)
+                    else:
+                        value = (
+                            value.replace("━", "—")
+                            .replace("┄", "- -")
+                            .replace("≤", "<=")
+                            .replace("≥", ">=")
+                            .replace("−", "-")
+                        )
+                        font = "Helvetica-Bold" if num("font-weight", 400) >= 600 else "Helvetica"
+                        c.setFont(font, size)
+                        cap = num("data-max-width")
+                        length = c.stringWidth(value, font, size)
+                        if cap and length > cap:
+                            c.scale(cap / length, 1)
+                        draw = {"middle": c.drawCentredString, "end": c.drawRightString}.get(
+                            attr("text-anchor"), c.drawString
+                        )
+                        draw(0, 0, value)
+                    c.restoreState()
+                    return
+                if kind == "path":
+                    shape = _pipe_path(c, attr("d"))
+                elif kind == "rect":
+                    rw = w if attr("width") == "100%" else num("width")
+                    rh = h if attr("height") == "100%" else num("height")
+                    shape = c.beginPath()
+                    shape.roundRect(x, y, rw, rh, num("rx"))
+                elif kind == "circle":
+                    shape = c.beginPath()
+                    shape.circle(num("cx"), num("cy"), num("r"))
+                else:
+                    raise ValueError("Élément du synoptique inconnu : " + kind)
+                if fill == "url(#tank)":
+                    c.saveState()
+                    c.clipPath(shape, stroke=0, fill=0)
+                    c.linearGradient(x, y, x + rw, y, colors, offsets)
+                    c.restoreState()
+                    fill = "none"
+                c.drawPath(shape, fill=int(fill != "none"), stroke=int(stroke != "none"))
+
+            for el in root:
+                if el in regions:
+                    a, b, u, v = regions[el]
+                    if u < left or a > right or v < top or b > bottom:
+                        continue
+                visit(el)
+            c.restoreState()
+
+    return [Plan(box) for box in windows]
+
+
 def pdf_export(p, d, detailed=True):
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, PageBreak
     from reportlab.lib.styles import ParagraphStyle
@@ -1832,80 +2073,20 @@ def pdf_export(p, d, detailed=True):
         pdf.build(story, onFirstPage=frame, onLaterPages=frame)
         return out.getvalue()
     story.append(PageBreak())
-    # Vue de raccordement vectorielle, paginée. Un repère stable par tronçon de l'édition.
-    from reportlab.graphics.shapes import Drawing, Line, Polygon, Rect, String
-
-    refs = {row["id"]: i + 1 for i, row in enumerate(d["rows"])}
-    N = {n["id"]: n for n in p["nodes"]}
-
-    for first in range(0, len(d["rows"]), 6):
-        group = d["rows"][first : first + 6]
-        line("Synoptique de raccordement", 16, True)
+    # Source unique pour l'affichage, le SVG téléchargeable et le rapport.
+    drawings = _map_drawing(hydraulic_svg(p, d), area, 422)
+    for idx, drawing in enumerate(drawings):
+        heading = "Synoptique hydraulique"
+        if len(drawings) > 1:
+            heading += "  /  " + (
+                "Vue d’ensemble" if not idx else f"Agrandissement {idx} sur {len(drawings)-1}"
+            )
+        line(heading, 16, True)
         line(
-            "Chaque ligne associe un tronçon à son origine. Les repères T identifient les mêmes liaisons sur les différents feuillets. Les débits correspondent à la circulation sans puisage.",
+            "A = aller au puisage (l/s)   /   R = retour de bouclage (l/h)   /   Ø intérieur et extérieur (mm)   /   Vitesses (m/s)   /   Étoile = chemin déterminant",
             9,
         )
-        graph = Drawing(area, 68 * len(group) + 9)
-
-        def note(x, y, label, fs=9, color=ink, bold=False):
-            graph.add(
-                String(
-                    x,
-                    y,
-                    plain(label),
-                    fontName="Helvetica-Bold" if bold else "Helvetica",
-                    fontSize=fs,
-                    fillColor=HexColor(color),
-                )
-            )
-
-        for j, r in enumerate(group):
-            y = (len(group) - 1 - j) * 68 + 35
-            node = N[r["id"]]
-            parent = node["parent"]
-            for x1, x2 in [(1, 173), (499, area - 499)]:
-                graph.add(
-                    Rect(x1, y - 26, x2, 54, rx=5, ry=5, strokeColor=None, fillColor=HexColor("#EDF2F5"))
-                )
-            note(12, y + 7, ("T%02d" % refs[parent]) if parent else "ORIGINE", 8, green, True)
-            note(12, y - 10, short(r["parent"], 23), 10, ink, True)
-            for sign, color, side, label in [(1, red, "a", "ECS"), (-1, green, "r", "REC")]:
-                pc = HexColor(color)
-                y1 = y + sign * 7
-                graph.add(Line(174, y1, 499, y1, strokeColor=pc, strokeWidth=1.6))
-                arrow = 489 if sign == 1 else 185
-                graph.add(
-                    Polygon(
-                        [arrow, y1, arrow - 8 * sign, y1 - 4, arrow - 8 * sign, y1 + 4],
-                        strokeColor=pc,
-                        fillColor=pc,
-                    )
-                )
-                tube = r[side]
-                note(
-                    193,
-                    y + 13 if sign == 1 else y - 21,
-                    f"{label}   Ø {tube['di']:g}/{tube['de']:g} mm    /    {fmt(node[side]['L'])} m    /    {fmt(tube['t1'])} °C en sortie",
-                    9,
-                    color,
-                    True,
-                )
-            note(511, y + 12, "T%02d    " % refs[r["id"]] + short(r["name"], 31), 10, ink, True)
-            note(
-                511,
-                y - 3,
-                f"{r['role']}    /    {fmt(r['q'])} l/h    /    REC {fmt(r['r']['v'],3)} m/s",
-                9,
-                green,
-                True,
-            )
-            note(
-                511,
-                y - 17,
-                f"{len(node['equipment'])} référence(s) d'accessoires    /    {len(node['ends'])} antenne(s)",
-                8,
-            )
-        story.append(graph)
+        story.append(drawing)
         story.append(PageBreak())
     detail, costs = pressure_breakdown(p, d)
     line("Justification de la hauteur manométrique", 16, True)
@@ -2033,9 +2214,9 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
     emit = out.append
     esc = html.escape
 
-    def text(x, y, value, size=12, col=dark, weight=400, anchor="start"):
+    def text(x, y, value, size=12, col=dark, weight=400, anchor="start", cap=0):
         emit(
-            f'<text x="{x}" y="{y}" text-anchor="{anchor}" font-size="{size}" fill="{col}" font-weight="{weight}">{esc(str(value))}</text>'
+            f'<text x="{x}" y="{y}" text-anchor="{anchor}" data-max-width="{cap}" font-size="{size}" fill="{col}" font-weight="{weight}">{esc(str(value))}</text>'
         )
 
     def line(path, back=False, thin=False):
@@ -2048,12 +2229,14 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
     def dot(x, y, c):
         emit(f'<circle cx="{x}" cy="{y}" r="4.3" fill="{c}"/>')
 
-    def target(i, action, label):
+    def target(i, action, label, region=None):
         attrs = (
             f' data-id="{esc(i)}" data-action="{action}" tabindex="0" role="button" aria-label="{esc(label)}"'
             if interactive
             else ""
         )
+        if region and not interactive:
+            attrs += ' data-region="' + " ".join(map(str, region)) + '"'
         emit(f"<g{attrs}><title>{esc(label)}</title>")
 
     def pipe_name(b):
@@ -2068,7 +2251,7 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
         active = i == selected
         crit = bool(d and d["critical"] == n["name"])
         border = "#007d82" if active else ("#d5333d" if crit else "#a5b7c5")
-        emit(f'<g transform="translate({x-112} {y})">')
+        emit(f'<g data-panel="section" transform="translate({x-112} {y})">')
         target(i, "select", "Sélectionner " + n["name"])
         emit(
             f'<rect width="224" height="{146 if interactive else 116}" rx="9" stroke="{border}" stroke-width="{2.6 if active else 1.3}" fill="white"/>'
@@ -2077,20 +2260,20 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
             f'<path d="M2 28V10Q2 2 10 2H214Q222 2 222 10V28Z" fill="{"#dcf5f2" if active else "#edf3f7"}"/>'
         )
         display_name = short(n["name"], 18 if crit else 21)
-        text(10, 19, display_name, 12 if len(display_name) > 17 else 13, dark, 700)
+        text(10, 19, display_name, 12 if len(display_name) > 17 else 13, dark, 700, cap=186 if crit else 203)
         if crit:
             text(213, 19, "★", 15, red, 700, "end")
         if r:
             for side, mark, yy, color in [("a", "A", 47, red), ("r", "R", 69, "#895700")]:
                 b = r[side]
                 text(10, yy, mark, 12, color, 700)
-                text(26, yy, f"Ø{b['di']:g}/{b['de']:g}", 12, color, 700)
+                text(26, yy, f"Ø{b['di']:g}/{b['de']:g}", 12, color, 700, cap=55)
                 flow_label = (
                     (fmt(r["draw"], 3) + " l/s" if r["draw"] else "—")
                     if side == "a"
                     else fmt(r["q"], 1) + " l/h"
                 )
-                text(143, yy, flow_label, 11.5, dark, 600, "end")
+                text(143, yy, flow_label, 11.5, dark, 600, "end", cap=60)
                 v = b["vp"] if side == "a" else b["v"]
                 bad = (
                     (v is not None and v > n["vmax"] + EPS)
@@ -2109,6 +2292,7 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
                     red if bad else dark,
                     700,
                     "end",
+                    cap=68,
                 )
             text(10, 89, "Aller en circulation", 11, muted)
             text(214, 89, fmt(r["a"]["v"], 3) + " m/s", 11.5, muted, 600, "end")
@@ -2182,7 +2366,7 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
     text(43, 139, fmt(p["start"], 1) + " °C", 12, "white", 700, "middle")
     emit("</g>")
     emit(
-        f'<g transform="translate(169 {base+42})"><title>Circulateur de bouclage</title><circle r="17" fill="#fff" stroke="{dark}" stroke-width="2"/><path d="M-12 0L9 -10V10Z" fill="{dark}"/></g>'
+        f'<g transform="translate(169 {base+42})"><title>Circulateur de bouclage</title><circle r="17" fill="#ffffff" stroke="{dark}" stroke-width="2"/><path d="M-12 0L9 -10V10Z" fill="{dark}"/></g>'
     )
     text(
         169,
@@ -2235,6 +2419,12 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
             + " m aller / "
             + fmt(n["r"]["L"], 1)
             + " m retour",
+            region=(
+                min(x - 112, coords[leaves[i][0]] - 36),
+                y - 248,
+                max(x + 112, coords[leaves[i][-1]] + 36),
+                y + 52,
+            ),
         )
         if children[i]:
             top = y - 234
@@ -2303,7 +2493,7 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
                     "Raccords et accessoires " + fmt(calc["devices"] + calc["fit_loss"], 4) + " kPa"
                 )
             info = " • ".join(details)
-            target(i, "select", side + " · " + info)
+            target(i, "select", side + " · " + info, region=(x - 25, y - 12, x + 25, y + 12))
             emit(f'<circle cx="{x}" cy="{y}" r="10" fill="white" stroke="{dark}" stroke-width="1.6"/>')
             text(x, y + 3.5, sum(a["count"] for a in items) + fitting_count(b), 10, dark, 700, "middle")
             emit("</g>")
@@ -3676,7 +3866,7 @@ def main():
     with plan:
         st.subheader("Schéma hydraulique à retour direct")
         st.caption(
-            "Le fichier SVG reprend le dessin et les valeurs affichées, sans les boutons. Les pastilles numérotées sur les tubes regroupent les raccords et accessoires par sens. Survoler les pastilles pour afficher le détail. La note PDF conserve son schéma de raccordement."
+            "Le fichier SVG reprend le dessin et les valeurs affichées, sans les boutons. Les pastilles numérotées sur les tubes regroupent les raccords et accessoires par sens. Survoler les pastilles pour afficher le détail. Le rapport détaillé reprend ce même synoptique avec les diamètres, débits et vitesses."
         )
         try:
             drawing = hydraulic_svg(p, d)
@@ -3769,7 +3959,7 @@ def main():
             )
             full = edition == "Rapport détaillé"
             st.caption(
-                "Synthèse, contrôles, synoptique, justification de la HMT, calculs par tronçon, isolation, raccords, accessoires, équilibrage, antennes et méthode."
+                "Synthèse, contrôles, synoptique du site avec les diamètres, débits et vitesses, justification de la HMT, calculs par tronçon, isolation, raccords, accessoires, équilibrage, antennes et méthode."
                 if full
                 else "Résultats clés, hypothèses générales et liste des remarques."
             )
