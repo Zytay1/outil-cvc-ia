@@ -16,7 +16,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -79,11 +79,11 @@ class Finding(str):
         return obj
 
 
-def curve_checked(raw, node=""):
+def curve_checked(raw, node):
     try:
-        return curve(raw, pump=not node)
+        return curve(raw)
     except InputError as exc:
-        msg = Finding(str(exc), "turns", node, node + "van") if node else Finding(str(exc), "pump_curve")
+        msg = Finding(str(exc), "turns", node, node + "van")
         raise InputError(msg) from exc
 
 
@@ -208,6 +208,19 @@ def terminal():
     return dict(id=uid(), name="Antenne", length=1.0, diameter=12.0, temp=50.0, toilet=True)
 
 
+def terminal_volume(t):
+    return math.pi * t["diameter"] ** 2 * t["length"] / 4000
+
+
+def scope_text(p):
+    if p["loop_only"]:
+        return "Bouclage seul · antennes et températures aux puisages hors périmètre"
+    count = sum(len(n["ends"]) for n in p["nodes"])
+    return f"{count} antenne(s) · " + (
+        "recensement confirmé par le rédacteur" if count and p["terminals_ok"] else "recensement à confirmer"
+    )
+
+
 def segment(name, parent="", L=15.0, mat=CU):
     return dict(
         id=uid(),
@@ -228,7 +241,7 @@ def segment(name, parent="", L=15.0, mat=CU):
 
 def project():
     return dict(
-        schema=3,
+        schema=4,
         title="Nouvelle étude",
         number="",
         address="",
@@ -249,11 +262,9 @@ def project():
         common_dp=0.0,
         vmax_col=0.95,
         j_col=0.0,
-        pump="",
-        pump_curve="",
+        loop_only=False,
         terminals_ok=False,
         nodes=[segment("Départ général")],
-        catalog=[],
     )
 
 
@@ -328,7 +339,7 @@ def fingerprint(p):
 
 def validate_schema(data):
     """Schéma fermé pour l'import JSON. Les études incomplètes peuvent être sauvegardées."""
-    examples = {"nodes": segment(""), "ends": terminal(), "equipment": accessory(), "catalog": accessory()}
+    examples = {"nodes": segment(""), "ends": terminal(), "equipment": accessory()}
     ids = set()
 
     def check(v, model, key):
@@ -343,7 +354,7 @@ def validate_schema(data):
                 check(row, examples[key], key)
         elif isinstance(model, str):
             require(isinstance(v, str) and len(v) <= 3000, msg)
-            if key not in ("notes", "pump_curve", "turns"):
+            if key not in ("notes", "turns"):
                 require(len(v) <= 300, msg)
             require(all(ord(ch) >= 32 or ch in ("\t", "\r", "\n") for ch in v), msg)
             if key == "id":
@@ -361,7 +372,7 @@ def validate_schema(data):
 
     check(data, project(), "étude")
     require(
-        data["schema"] == 3 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
+        data["schema"] == 4 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
         "Version ou mode inconnu.",
     )
     require(data["nodes"], "Étude vide.")
@@ -377,8 +388,6 @@ def validate_schema(data):
         require(n["valve"]["kind"] in (MISSING, STAT, THERM, TA), "Type de vanne inconnu.")
         for a in n["equipment"]:
             require(a["side"] in SIDES and a["loss_mode"] in LOSS_MODES, "Position d’accessoire inconnue.")
-    for a in data["catalog"]:
-        require(a["side"] in SIDES and a["loss_mode"] in LOSS_MODES, "Côté inconnu.")
     return data
 
 
@@ -407,11 +416,15 @@ def migrate(data):
                     extend(n[s], pipe_options())
                 for e in n["equipment"]:
                     extend(e, loss_options())
-            for e in data["catalog"]:
-                extend(e, loss_options())
             data["schema"] = 3
         except (KeyError, TypeError) as err:
             raise InputError("Sauvegarde V2 incomplète.") from err
+    if isinstance(data, dict) and data.get("schema") == 3:
+        # Les accessoires déjà posés sont des copies locales indépendantes.
+        data = deepcopy(data)
+        for key in ("pump", "pump_curve", "catalog"):
+            data.pop(key, None)
+        data.update(schema=4, loop_only=False)
     return validate_schema(data)
 
 
@@ -515,7 +528,7 @@ def kv_loss(q, kv):
     return 100 * (q / 1000 / kv) ** 2
 
 
-def curve(raw, pump=False):
+def curve(raw):
     """Une paire par ligne, séparateur point-virgule. Virgule décimale acceptée."""
     pts = []
     for line in raw.splitlines():
@@ -525,9 +538,9 @@ def curve(raw, pump=False):
             x, y = map(float, line.replace(",", ".").split(";"))
         except ValueError:
             raise InputError("Courbe illisible. Saisir une paire x;y par ligne.") from None
-        require(0 <= x < 1e7 and 0 <= y < 1e7 and (pump or y > 0), "Valeur de courbe hors domaine.")
+        require(0 <= x < 1e7 and 0 < y < 1e7, "Valeur de courbe hors domaine.")
         require(
-            not pts or (x > pts[-1][0] and (pump or y > pts[-1][1])),
+            not pts or (x > pts[-1][0] and y > pts[-1][1]),
             "Courbe non croissante ou abscisse en double.",
         )
         pts.append((x, y))
@@ -665,14 +678,23 @@ def compute(p):
         raise InputError("Prévoir entre 1 et 300 tronçons.")
     if not p["title"].strip():
         limits.append(Finding("Nom d’affaire manquant.", "title"))
-    if not p["terminals_ok"]:
-        limits.append(
-            Finding(
-                "Recensement des antennes et températures de puisage à confirmer.",
-                "terminals_ok",
-                tip="Recenser les antennes dans Tronçons puis vérifier les températures de puisage avant de cocher cette case.",
+    if not p["loop_only"]:
+        if not any(n["ends"] for n in p["nodes"]):
+            limits.append(
+                Finding(
+                    "Aucune antenne renseignée. Vérification des puisages non effectuée.",
+                    "add_end",
+                    tip="Sélectionne le tronçon où le tube final est piqué, puis ajoute une antenne. Pour étudier uniquement la circulation, coche Bouclage seul.",
+                )
             )
-        )
+        elif not p["terminals_ok"]:
+            limits.append(
+                Finding(
+                    "Recensement des antennes et températures de puisage à confirmer.",
+                    "terminals_ok",
+                    tip="Vérifie la liste de toute l’installation et la température maximale prévue à chaque point avant de confirmer.",
+                )
+            )
     if p["generator"] is None:
         limits.append(Finding("Perte de production inconnue. HMT complète indisponible.", "generator"))
     if p["general_kv"] is None:
@@ -1094,17 +1116,22 @@ def compute(p):
                 **parts,
             )
         )
-        for t in n["ends"]:
+        for t in ([] if p["loop_only"] else n["ends"]):
+            require(
+                t["name"].strip(), Finding(msg + "préciser le repère du point desservi.", "name", i, t["id"])
+            )
             require(
                 t["length"] > 0 and t["diameter"] > 0 and 0 < t["temp"] <= start,
                 Finding(
-                    msg + "antenne invalide.",
+                    msg
+                    + t["name"]
+                    + " — vérifier la longueur, le diamètre intérieur et la température (positive et au plus égale au départ).",
                     "length" if t["length"] <= 0 else ("diameter" if t["diameter"] <= 0 else "temp"),
                     i,
                     t["id"],
                 ),
             )
-            vol = math.pi * t["diameter"] ** 2 * t["length"] / 4000
+            vol = terminal_volume(t)
             upstream = sum(math.pi * diam[k, "a"][0] ** 2 * N[k]["a"]["L"] / 4000 for k in paths[i])
             tag = msg + t["name"] + " — "
             if t["length"] > 8:
@@ -1126,14 +1153,6 @@ def compute(p):
             endings.append(dict(node=n["name"], **t, volume=vol, full=vol + upstream))
     residual = abs(loss_total - C * total * (start - final))
     require(residual <= max(1e-6, 0.001 * loss_total), "Échec du bilan énergétique.")
-    if not endings and p["terminals_ok"]:
-        limits.append(
-            Finding(
-                "Aucune antenne renseignée. Vérification des puisages non effectuée.",
-                "add_end",
-                tip="Choisir le tronçon porteur puis ajouter les antennes présentes sur le plan.",
-            )
-        )
     if p["margin"]:
         for node in N.values():
             for side_key, side_name in zip(("a", "r"), SIDES):
@@ -1302,28 +1321,6 @@ def compute(p):
         if not has_valves or general is None or p["generator"] is None
         else (base + general + p["generator"] + p["common_dp"]) / G
     )
-    hp = None
-    if not p["pump_curve"].strip():
-        warnings.append(
-            Finding(
-                "Courbe de pompe absente. La hauteur disponible reste à vérifier.",
-                "pump_curve",
-                tip="Renseigner au moins deux points de la courbe au réglage choisi. Sur chaque ligne, saisir le débit en l/h puis la hauteur en mCE, séparés par un point-virgule.",
-            )
-        )
-    if p["pump_curve"].strip():
-        hp = interp(total, curve_checked(p["pump_curve"]))
-        if hp is None:
-            issues.append(
-                Finding("Débit demandé hors de la courbe fournie. Aucune extrapolation.", "pump_curve")
-            )
-        elif h is not None and hp + EPS < h:
-            issues.append(
-                Finding(
-                    "Hauteur disponible de la pompe inférieure à la hauteur requise au débit visé.",
-                    "pump_curve",
-                )
-            )
     if p["target"] - back[cold] > 1e-6:
         limits.append(Finding("Consigne thermique non satisfaite avec les valeurs imposées.", "target"))
     return dict(
@@ -1338,7 +1335,7 @@ def compute(p):
         critical=critical["name"],
         network=max(b["network"] for b in circuits),
         general=general,
-        hpump=hp,
+        critical_id=critical["id"],
         issues=issues,
         warnings=warnings,
         limits=limits,
@@ -1460,8 +1457,8 @@ def tables(p, d):
         ],
     )
     add(
-        "Tubes finaux",
-        "Tronçon|Antenne|m|Di mm|Volume l|Cumul aller l|Puisage °C|Toilette",
+        "Antennes non bouclées",
+        "Tronçon|Antenne|m|Di mm|Volume l|Cumul aller l|Puisage °C|Toilette|Contrôle",
         [
             [
                 x["node"],
@@ -1472,6 +1469,16 @@ def tables(p, d):
                 fmt(x["full"], 3),
                 fmt(x["temp"]),
                 "Oui" if x["toilet"] else "Non",
+                ", ".join(
+                    label
+                    for flag, label in [
+                        (x["length"] > 8, "Longueur"),
+                        (x["volume"] > 3 + EPS, "Volume"),
+                        (x["temp"] > (50 if x["toilet"] else 60), "Température"),
+                    ]
+                    if flag
+                )
+                or "Seuils respectés",
             ]
             for x in d["terminals"]
         ],
@@ -1555,13 +1562,14 @@ def tables(p, d):
     )
     add(
         "Organes et justificatifs",
-        "Boucle|Modèle|Kvs ou Kv|Réglage °C|Seuil 1 mm (tr)|Source",
+        "Boucle|Modèle|Kvs ou Kv|Réglage °C|Retour °C|Seuil 1 mm (tr)|Source",
         [
             [
                 x["name"],
                 TA if v["kind"] == TA else v["name"] or v["kind"],
                 fmt(0.3 if v["kind"] == TA else v["kv"] or None, 4),
                 fmt(v["setting"] if v["kind"] in (TA, THERM) else None),
+                fmt(x["temp"]),
                 fmt(v["passage"] or None if v["kind"] == STAT else None),
                 "Notice IMI p. 2" if v["kind"] == TA else v["source"] or "—",
             ]
@@ -1601,8 +1609,44 @@ def verdict(d):
     return "Calcul à valider par le BE"
 
 
-def pdf_export(p, d):
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, Spacer, PageBreak
+def pressure_breakdown(p, d):
+    """Décompte au débit calculé de chaque tronçon du circuit dimensionnant."""
+    by_id, _, _, paths, _ = hierarchy(p["nodes"])
+    idx = {x["id"]: x for x in d["rows"]}
+    branch = next(b for b in d["branches"] if b["id"] == d["critical_id"])
+    path = paths[branch["id"]]
+    detail = []
+    subtotal = 0.0
+    for key in path:
+        row = idx[key]
+        a, r = row["a"]["dp"], row["r"]["dp"]
+        subtotal += a + r
+        detail.append(
+            [by_id[key]["name"], fmt(row["q"]), fmt(a, 4), fmt(r, 4), fmt(a + r, 4), fmt(subtotal, 4)]
+        )
+    costs = [
+        ("Réseau aller et retour", "Somme des tronçons du chemin retenu", subtotal),
+        ("Vanne terminale", branch["name"], branch["minimum"] if branch["kind"] != MISSING else None),
+        ("Réglage général", "Kv effectif " + fmt(p["general_kv"], 3), d["general"]),
+        ("Production ECS", "Perte saisie au point étudié", p["generator"]),
+        ("Autres pertes communes", "Hors postes précédents", p["common_dp"]),
+    ]
+    if d["hmt"] is not None:
+        require(
+            math.isclose(math.fsum(v for _, _, v in costs), d["hmt"] * G, rel_tol=1e-8, abs_tol=1e-8),
+            "Incohérence de la décomposition de la HMT.",
+        )
+    return detail, [
+        [k, n, fmt(v, 4) if v is not None else "Non renseigné", fmt(v / G, 4) if v is not None else "—"]
+        for k, n, v in costs
+    ]
+
+
+RIHET_LOGO = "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QHNz87///epVV12xd+/ehDhVRZFBXWqh15n3zW+++TdXXXXlwoXPWuASVEMvdRNQHsT48ROGDx8BaTySKbbs16//DTf84u6779L71qidL/61tbV10aJFkUhWdnbWDTfc2LNnT58sL/WH159T19/t17/+VXNz88svL9q7d69PEGINYIUTOZgxY8akSZO6GuFLSkpOPvnkO++8Q8OUqiSknO8XX3yBMRaNmkVFxRdccIFV2afneEqja455iNfs2rXr/vvv59xkjD355P+1tLRQBeNAt69HO5pbF/ft22/06DE+93EmER4AiotLrrjiyoceepBqEI7C0GlOWj377DPnnvsDH62MSfwACoWqqanps88++/TTTxwkyN27dy9YsEBqoEUJDD0YAwqwMmvWrIkTJ0J6j6QJX3zppZc99NCDqXLHGWPnnDNHqu5KSPFT+PGrV6+aN+/+Dz/8YMuWLXpQeZXYmiupkwVDhw6dNWtWZWVlmhM+eS8zNzd39uyzNPE7/2EyxhjnEA6HffyWA9ZSjOJUAFi9evWiRS9t3rwZTddKbXxUMCz0oBYhdRgAHH/8CSlv/5FehC8sLLzlllsjkYieA3ySv3fvPs6tfHrwoD1OhbKmPsBA9ysDKjwsWTOHHnrYscce27dv365MeAAIh8PHH3+CYRgo21E94NQYAAB897tneHaPVG0rzrnY3VYthFJjumpHYgoETxONIOLE5hVXXHnQQQdDJox2ET47O/v+++cdfvh0i1nVPL3TE1GzLawPc+bM8W8Gq/VPVCxFo799VuRpmttIEcOxY8eWlJRkxFFZSAma9COPPFpSUgIKZIS9NHJFlFeg25PbJfPNZVejDe9AySWqlXqa845UsFb8Ztiw4ffcc6/TBLFbED4nJ6eystJhejc/cWs/oGrVoVOfPn1DobBvbpfLrahAHmqXoQl7Pz370L1ifcjOzp479y9jxoyBzBmpyR0999wLBx10UCQSoUBDqOy19eG+++b27t3bP8erSMMau0yDcitSFA08iDJG2mHim06aNKVHjx6ZIuRTSXgAeP75F8ePnyA2hcJg1/EmGsOGDU2o9SWFb0gVgGvMfqpXkXvmFGixwTnPzc2/6667PAOOXZbwAPDQQ/PHjx+vLX+T7WfTNDlnieRouGQlqLwuVYigWLGaqj2Qa+tMAK6ewQYAC2V02bJlaXhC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"
+
+
+def pdf_export(p, d, detailed=True):
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, PageBreak
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.colors import HexColor
     from reportlab.lib.pagesizes import A4, landscape
@@ -1622,8 +1666,8 @@ def pdf_export(p, d):
         author="RIHET",
     )
     ink = "#202B35"
-    red = "#B51529"
-    green = "#006354"
+    red = "#BC1326"
+    green = "#243D50"
 
     def plain(s):
         return (
@@ -1632,7 +1676,9 @@ def pdf_export(p, d):
             .replace("≥", ">=")
             .replace("Δ", "Delta ")
             .replace("λ", "lambda")
-            .replace("°", "°")
+            .replace("ζ", "zêta")
+            .replace("→", "vers")
+            .replace("−", "-")
             .encode("cp1252", "replace")
             .decode("cp1252")
         )
@@ -1652,26 +1698,42 @@ def pdf_export(p, d):
     def frame(canv, doc):
         canv.setFillColor(HexColor(red))
         canv.rect(0, height - 5, width, 5, fill=1, stroke=0)
-        canv.setFont("Helvetica-Bold", 18)
-        canv.drawString(40, height - 36, "Rihet")
+        from reportlab.lib.utils import ImageReader
+        import base64
+
+        canv.saveState()
+        canv.translate(40, height - 44)
+        canv.rotate(90)
+        canv.drawImage(ImageReader(io.BytesIO(base64.b64decode(RIHET_LOGO))), 0, -83, width=26.45, height=83)
+        canv.restoreState()
         canv.setFillColor(HexColor(ink))
         canv.setFont("Helvetica-Bold", 10)
-        canv.drawString(108, height - 34, "PLOMBERIE SANITAIRE     /     BOUCLAGE ECS")
+        canv.drawString(
+            143,
+            height - 33,
+            "BOUCLAGE ECS     /     " + ("RAPPORT DÉTAILLÉ" if detailed else "FICHE DE SYNTHÈSE"),
+        )
         canv.drawRightString(width - 40, height - 34, plain(verdict(d)).upper())
         canv.setFont("Helvetica", 8)
         canv.drawString(
             40,
             22,
             plain(
-                f"HydroECS {VERSION}     /     {d['reference']}     /     Calcul sans puisage     /     Validation BE requise"
+                f"HydroECS {VERSION}     /     {d['reference']}     /     {short(p['number'] or p['title'],36)}     /     Ind. {short(p['index'],12)}     /     Validation BE requise"
             ),
         )
         canv.drawRightString(width - 40, 22, f"Page {doc.page}")
 
+    def short(s, n):
+        s = plain(s).replace("\n", " ")
+        return s if len(s) <= n else s[: n - 3] + "..."
+
     story = []
 
     def line(s, sz=10, bd=False, color=ink, gap=5):
-        story.extend([para(s, sz, bd, color), Spacer(1, gap)])
+        block = para(s, sz, bd, color)
+        block.style.spaceAfter = gap
+        story.append(block)
 
     def tab(title, headers, rows):
         story.append(para(title, 12, True, green, True))
@@ -1694,14 +1756,15 @@ def pdf_export(p, d):
                     ("BACKGROUND", (0, 0), (-1, 0), HexColor(ink)),
                     ("ROWBACKGROUNDS", (0, 1), (-1, -1), [HexColor("#F0F4F5"), HexColor("#FBFCFC")]),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
                 ]
             )
         )
-        story.extend([t, Spacer(1, 13)])
+        t.spaceAfter = 11
+        story.append(t)
 
-    line(p["title"], 19, True)
+    line(p["title"] or "Opération à renseigner", 19, True)
     line(
         "    /    ".join(x for x in [p["number"], p["address"], "Indice " + p["index"], p["day"]] if x),
         10,
@@ -1714,6 +1777,13 @@ def pdf_export(p, d):
     )
     line(
         f"{p['mode']}     /     {p['usage']}     /     {len(d['branches'])} boucle(s)     /     {d['iterations']} passe(s)"
+    )
+    line(
+        f"Débit de bouclage   {fmt(d['total']/1000,4)} m³/h        /        HMT indicative   "
+        + (fmt(d["hmt"]) + " mCE" if d["hmt"] is not None else "incomplète"),
+        15,
+        True,
+        green,
     )
     tab(
         "Résultats au point étudié",
@@ -1741,15 +1811,15 @@ def pdf_export(p, d):
     line(
         f"Perte de production {fmt(p['generator'])} kPa. Kv général {fmt(p['general_kv'],3)}. Perte de réglage général {fmt(d['general'])} kPa. Autres pertes communes {fmt(p['common_dp'])} kPa."
     )
-    line(
-        f"Pompe étudiée  {p['pump'] or 'non renseignée'}. Hauteur disponible au débit visé  {fmt(d['hpump'])} mCE. La comparaison ponctuelle ne prédit pas le débit réel."
-    )
+    line(scope_text(p), 10, True, green)
     line(
         f"Échange extérieur {fmt(p['he'])} W/(m².K). Majoration sur pertes linéaires {fmt(p['margin'])} %. Collecteur retour limité à {fmt(p['vmax_col'],3)} m/s. Critère de perte {fmt(p['j_col'])+' Pa/m' if p['j_col'] else 'désactivé'}."
     )
     if p["notes"]:
         line(p["notes"])
     line("Contrôles avant diffusion", 12, True, red)
+    if not any(d[z] for z in ("issues", "limits", "warnings")):
+        line("Aucune remarque dans le périmètre calculé. Validation du bureau d’études requise.", 9)
     for k, label in [("issues", "Écart"), ("limits", "Réserve"), ("warnings", "Vigilance")]:
         for item in d[k]:
             line(label + " — " + item, 9, False, red if k == "issues" else ink, 3)
@@ -1758,16 +1828,15 @@ def pdf_export(p, d):
         9,
         True,
     )
+    if not detailed:
+        pdf.build(story, onFirstPage=frame, onLaterPages=frame)
+        return out.getvalue()
     story.append(PageBreak())
     # Vue de raccordement vectorielle, paginée. Un repère stable par tronçon de l'édition.
     from reportlab.graphics.shapes import Drawing, Line, Polygon, Rect, String
 
     refs = {row["id"]: i + 1 for i, row in enumerate(d["rows"])}
     N = {n["id"]: n for n in p["nodes"]}
-
-    def short(s, n):
-        s = plain(s).replace("\n", " ")
-        return s if len(s) <= n else s[: n - 3] + "..."
 
     for first in range(0, len(d["rows"]), 6):
         group = d["rows"][first : first + 6]
@@ -1838,11 +1907,83 @@ def pdf_export(p, d):
             )
         story.append(graph)
         story.append(PageBreak())
-    for group in tables(p, d):
-        tab(*group)
-    line("Méthode et domaine de validité", 12, True, green)
+    detail, costs = pressure_breakdown(p, d)
+    line("Justification de la hauteur manométrique", 16, True)
+    line(
+        "La HMT résulte du chemin le plus pénalisant, vanne terminale incluse, auquel s’ajoutent les pertes communes. Les branches en parallèle ne s’additionnent pas. Conversion retenue : 1 mCE = 9,81 kPa.",
+        9.5,
+    )
+    if d["hmt"] is None:
+        line(
+            "HMT incomplète. Le chemin présenté est provisoire. Les données absentes ne sont pas assimilées à zéro.",
+            11,
+            True,
+            red,
+        )
+    else:
+        line(
+            f"Point de calcul    {fmt(d['total'],2)} l/h    /    {fmt(d['total']/1000,4)} m³/h    /    {fmt(d['hmt'],2)} mCE    /    {fmt(d['hmt']*G,3)} kPa",
+            12,
+            True,
+            red,
+        )
+    tab("Décomposition des pertes", ["Poste", "Donnée retenue", "Perte en kPa", "Hauteur en mCE"], costs)
+    tab(
+        "Chemin vers " + d["critical"],
+        ["Tronçon", "Débit l/h", "Aller kPa", "Retour kPa", "Total kPa", "Cumul kPa"],
+        detail,
+    )
+    line(
+        "Pour un organe caractérisé par un Kv, la perte en kPa vaut 100 × (Q / Kv)², avec Q en m³/h. Une vanne thermostatique est évaluée au seul point de fonctionnement déclaré.",
+        9,
+    )
+    line(
+        "Le cumul du réseau inclut les pertes linéaires, les majorations, les raccords et les accessoires localisés. Chaque tronçon est évalué à son débit propre.",
+        9,
+    )
+    story.append(PageBreak())
+    line("Bilan thermique et hydraulique", 16, True)
+    line(
+        f"Longueur aller    {fmt(sum(n['a']['L'] for n in p['nodes']))} m      /      Retour    {fmt(sum(n['r']['L'] for n in p['nodes']))} m      /      Chute de température globale    {fmt(p['start']-d['return_t'])} K",
+        10,
+        True,
+        green,
+    )
+    line(
+        f"Déperditions aller    {fmt(sum(r['a']['w'] for r in d['rows']),1)} W      /      Retour    {fmt(sum(r['r']['w'] for r in d['rows']),1)} W      /      Total    {fmt(d['watts'],1)} W",
+        10,
+    )
+    line(
+        "REC désigne la recirculation hors puisage. Di et De sont les diamètres intérieur et extérieur. Un tiret indique une valeur absente ou sans objet.",
+        9,
+    )
+    groups = tables(p, d)
+    for title, headers, rows in groups[:3]:
+        tab(title, headers, rows)
+    story.append(PageBreak())
+    line("Pertes de charge et équilibrage", 16, True)
+    for title, headers, rows in groups[3:5] + groups[-1:]:
+        tab(title, headers, rows)
+    line(
+        "Le Kv cible correspond au débit de la boucle et à la pression disponible. Les tours ne sont indiqués que si les données de réglage le permettent.",
+        9,
+    )
+    story.append(PageBreak())
+    line("Hypothèses et données du projet", 16, True)
+    for title, headers, rows in groups[5:-1]:
+        if title == "Antennes non bouclées":
+            line(scope_text(p), 10, True, green)
+            line(
+                "Le volume final correspond au tube seul. Le cumul aller inclut la liaison entre la production et le piquage. Les températures aux points de puisage sont déclarées.",
+                9,
+            )
+        tab(title, headers, rows)
+    from reportlab.platypus import CondPageBreak
+
+    story.append(CondPageBreak(390))
+    line("Méthode et domaine de validité", 16, True, green)
     for t in NOTES:
-        line(t, 9)
+        line(t, 9.5, gap=7)
     line(
         "Pour la traçabilité, conserver avec cette note le fichier JSON de même empreinte, les courbes et les notices jointes au dossier d’étude.",
         9,
@@ -2309,6 +2450,8 @@ def map_command(study, event):
                 new["draw"] = number("draw", 1e7)
                 new["q"] = number("q", 1e6)
         selected = new["id"]
+    if op != "edit" or N[i]["fixtures"] != next(t["fixtures"] for t in study["nodes"] if t["id"] == i):
+        p["terminals_ok"] = False
     validate_schema(p)
     hierarchy(nodes)
     return p, selected
@@ -2647,7 +2790,7 @@ export default function({data,parentElement}) {
     const box=mark.closest("details:not([open])");
     if(box){box.querySelector("summary")?.click();return retry(480)}
     if(!visible(mark))return retry();
-    const control=mark.querySelector('input:not([type="hidden"]),textarea,select,[role="combobox"],button');
+    const control=mark.querySelector('input:not([type="hidden"]),textarea,select,[role="combobox"]') || mark.querySelector('button');
     if(!control && !data.back)return retry();
     if(data.back){
        const exp=mark.querySelector("details:not([open])");
@@ -2702,7 +2845,7 @@ def main():
 
     if "study" not in state:
         replace(demonstration())
-    elif state.study.get("schema") == 2:
+    elif state.study.get("schema") in (2, 3):
         replace(migrate(state.study), state.get("selection"))
         state.pop("hydro_undo", None)
     if "message" in state:
@@ -2721,6 +2864,7 @@ def main():
                 return
             state.selection = node
             state[state.generation + "-node"] = node
+            state[state.generation + "-tap_node"] = node
         state.return_point = (state.generation, state.selection, scope, field)
         state.jump_request = dict(field=field, node=node, scope=scope, hint=hint, label=label, token=uid())
 
@@ -2801,6 +2945,11 @@ def main():
                 obj["tube_k"] = TUBES[value][0]
                 for sibling in ("tube_k", "size"):
                     state.pop(k(scope + "-" + sibling), None)
+            if value != obj[key] and (
+                key == "loop_only" or "toilet" in obj or key == "parent" or scope.endswith("app")
+            ):
+                p["terminals_ok"] = False
+                state.pop(k("p-terminals_ok"), None)
             obj[key] = value
 
         v = obj[key]
@@ -2814,6 +2963,9 @@ def main():
         elif isinstance(v, str):
             st.text_input(label, value=v, max_chars=300, **kw)
         elif type(v) is int and key not in (
+            "length",
+            "diameter",
+            "temp",
             "coef",
             "conductivity",
             "insulation",
@@ -2859,8 +3011,11 @@ def main():
 
     def switch():
         state.selection = state[k("node")]
+        state[k("tap_node")] = state.selection
 
-    def refresh(sel=None):
+    def refresh(sel=None, review=False):
+        if review:
+            p["terminals_ok"] = False
         replace(p, sel or state.selection)
         st.rerun()
 
@@ -2925,7 +3080,6 @@ def main():
                 "Majoration linéaire (%)",
                 help="Appliquée aux tubes en plus des pertes détaillées. Éviter les doubles comptes.",
             )
-            field(p, "terminals_ok", "Antennes recensées et températures vérifiées")
         st.subheader("Production et retour commun")
         field(
             p,
@@ -2981,6 +3135,8 @@ def main():
         st.caption(
             f"Point froid au retour de {d['point']}   /   Chemin déterminant vers {d['critical']}   /   {d['iterations']} passe(s)   /   Étude {d['reference']}"
         )
+        if p["loop_only"]:
+            st.caption(scope_text(p))
         with st.container(key="note_list"):
             with st.expander("Écarts, réserves et conseils", expanded=False):
                 st.caption(
@@ -3023,6 +3179,7 @@ def main():
             if op == "select":
                 state.selection = choice
                 state[state.generation + "-node"] = choice
+                state[state.generation + "-tap_node"] = choice
             elif op == "undo":
                 snap = state.get("hydro_undo")
                 require(snap and snap[0] == stamp, "Annulation indisponible après modification des données.")
@@ -3060,8 +3217,8 @@ def main():
     except InputError as err:
         st.warning("Synoptique en attente. " + str(err))
 
-    net, plan, results, org, info = st.tabs(
-        ["Tronçons", "Export du synoptique", "Calculs et PDF", "Pompe et catalogue", "Affaire et méthode"]
+    net, ends_tab, plan, results, report, info = st.tabs(
+        ["Tronçons", "Antennes", "Export du synoptique", "Calculs", "Rapports PDF", "Affaire et méthode"]
     )
     with net:
         st.caption(
@@ -3346,38 +3503,6 @@ def main():
             if st.button("Ajouter un accessoire", key=k(i + "addacc"), disabled=len(n["equipment"]) >= 300):
                 n["equipment"].append(accessory())
                 refresh()
-            if p["catalog"]:
-                cat = {a["id"]: a for a in p["catalog"]}
-                choice = st.selectbox(
-                    "Catalogue", list(cat), format_func=lambda x: cat[x]["name"], key=k(i + "cat")
-                )
-                if st.button(
-                    "Ajouter une copie au tronçon", key=k(i + "copy"), disabled=len(n["equipment"]) >= 300
-                ):
-                    n["equipment"].append(dict(cat[choice], id=uid()))
-                    refresh()
-        with st.expander(f"Antennes non bouclées ({len(n['ends'])})"):
-            st.caption(
-                "Tubes finaux à partir du nœud aval, contrôlés séparément. Compter leurs appareils dans le tronçon."
-            )
-            for t in n["ends"]:
-                j = t["id"]
-                cols = st.columns(4)
-                for col, key, label in zip(
-                    cols,
-                    ("name", "length", "diameter", "temp"),
-                    ("Repère", "Longueur (m)", "Ø int. (mm)", "Puisage (°C)"),
-                ):
-                    with col:
-                        field(t, key, label, j)
-                field(t, "toilet", "Local destiné à la toilette", j)
-                if st.button("Retirer cette antenne", key=k(j + "del")):
-                    n["ends"].remove(t)
-                    refresh()
-            with focus_zone("p", "add_end"):
-                if st.button("Ajouter une antenne", key=k(i + "end"), disabled=len(n["ends"]) >= 300):
-                    n["ends"].append(terminal())
-                    refresh()
         with st.expander("Dupliquer ou supprimer le tronçon sélectionné"):
             st.caption(
                 "La duplication reprend les données locales en parallèle, sans descendants. Une suppression emporte les accessoires et antennes de cette ligne."
@@ -3388,14 +3513,166 @@ def main():
                 for a in new["ends"] + new["equipment"]:
                     a["id"] = uid()
                 nodes.append(new)
-                refresh(new["id"])
+                refresh(new["id"], review=True)
             ok = st.checkbox("Confirmer la suppression de cette ligne", key=k(i + "ok"))
             if st.button("Supprimer", key=k(i + "remove"), disabled=not ok or parented or len(nodes) == 1):
                 nodes.remove(n)
-                refresh(n["parent"] or nodes[0]["id"])
+                refresh(n["parent"] or nodes[0]["id"], review=True)
             if parented:
                 st.caption("Réaffecter les descendants avant suppression.")
 
+    with ends_tab:
+        st.subheader("Antennes • du piquage au point de puisage")
+        st.markdown(
+            "Une **antenne** est le tube d’eau chaude qui part de la boucle et va jusqu’à un ou plusieurs appareils **sans tuyau de retour**. Sa saisie permet de vérifier la longueur, le volume d’eau et la température prévue au robinet."
+        )
+        st.caption(
+            "Le débit de recirculation ne traverse pas ces tubes. Pour le dimensionnement au puisage, compte les appareils une seule fois dans « Tronçons » puis « Puisage et appareils »."
+        )
+        field(
+            p,
+            "loop_only",
+            "Bouclage seul • exclure le contrôle des antennes",
+            help="Les antennes déjà saisies restent enregistrées. Cette exclusion est indiquée dans le rapport.",
+        )
+        if p["loop_only"]:
+            st.info(
+                "Seul le bouclage est étudié. Décoche cette option pour afficher les antennes et contrôler les puisages. Les données restent enregistrées."
+            )
+        else:
+            with st.expander("Exemple de saisie • une douche à 4 m de la colonne"):
+                st.markdown(
+                    """1. Choisis la colonne où se trouve le piquage. Chaque antenne part de la fin du tronçon sélectionné. Si le piquage est au milieu, scinde la canalisation à cet endroit pour obtenir un cumul exact.
+2. Clique sur **Ajouter une antenne** et nomme-la « Douche chambre 12 ».
+3. Saisis la longueur réelle du tube, par exemple **4 m**, et le diamètre **intérieur** du tube, par exemple **12 mm**. Le volume calculé est de **0,452 L**.
+4. Indique la température maximale prévue au robinet, par exemple **50 °C**, et coche « Pièce destinée à la toilette » pour la salle d’eau.
+5. Pour plusieurs appareils, vérifie le parcours jusqu’au plus éloigné. Sépare les parcours si les conditions diffèrent. Le calcul suppose un diamètre constant par parcours."""
+                )
+                st.caption(
+                    "Les valeurs d’exemple sont à remplacer par les données du plan et du projet. Les volumes des parcours qui partagent une partie de tube ne doivent pas être additionnés."
+                )
+
+            def change_tap():
+                state.selection = state[k("tap_node")]
+                state[k("node")] = state.selection
+
+            def new_tap():
+                t = terminal()
+                names = {t0["name"] for t0 in n["ends"]}
+                num = 1
+                while "Antenne " + str(num) in names:
+                    num += 1
+                t["name"] = "Antenne " + str(num)
+                n["ends"].append(t)
+                p["terminals_ok"] = False
+                state.pop(k("p-terminals_ok"), None)
+                go_to(
+                    "Saisir le repère",
+                    "name",
+                    i,
+                    t["id"],
+                    "Indique le local et le point desservi, puis remplace les valeurs proposées par celles du projet.",
+                )
+
+            with focus_zone("p", "add_end"):
+                dest, add = st.columns([2, 1], vertical_alignment="bottom")
+                dest.selectbox(
+                    "Tronçon où se trouve le piquage",
+                    list(byid),
+                    format_func=display,
+                    index=list(byid).index(i),
+                    key=k("tap_node"),
+                    on_change=change_tap,
+                )
+                add.button(
+                    "Ajouter une antenne",
+                    key=k(i + "end"),
+                    type="primary",
+                    on_click=new_tap,
+                    disabled=len(n["ends"]) >= 300,
+                    width="stretch",
+                )
+            st.caption(
+                "Seuils de contrôle du projet • longueur 8 m, volume final 3 L, température maximale de 50 °C en pièce de toilette et 60 °C ailleurs. Vérifier le champ d’application de l’article 36 et les cas particuliers."
+            )
+            for t in n["ends"]:
+                j = t["id"]
+                with st.container(border=True):
+                    cols = st.columns([1.5, 1, 1, 1])
+                    with cols[0]:
+                        field(t, "name", "Point desservi", j)
+                    with cols[1]:
+                        field(
+                            t,
+                            "length",
+                            "Longueur (m)",
+                            j,
+                            step=0.1,
+                            help="Du piquage jusqu’au robinet, en suivant le tube.",
+                        )
+                    with cols[2]:
+                        field(
+                            t,
+                            "diameter",
+                            "Ø intérieur (mm)",
+                            j,
+                            step=0.1,
+                            help="Diamètre de passage, à vérifier sur la fiche du tube.",
+                        )
+                    with cols[3]:
+                        field(
+                            t,
+                            "temp",
+                            "T° max. au robinet (°C)",
+                            j,
+                            step=0.5,
+                            help="Température maximale prévue au point de puisage après limitation éventuelle.",
+                        )
+                    field(t, "toilet", "Pièce destinée à la toilette (salle de bains, douche…)", j)
+                    if min(t["length"], t["diameter"]) > 0:
+                        vol = terminal_volume(t)
+                        st.markdown(f"**Volume du tube final · {fmt(vol,3)} L**")
+                        flags = [
+                            label
+                            for fail, label in [
+                                (t["length"] > 8, "longueur > 8 m"),
+                                (vol > 3 + EPS, "volume > 3 L"),
+                                (t["temp"] > (50 if t["toilet"] else 60), "température au-dessus du seuil"),
+                                (not 0 < t["temp"] <= p["start"], "température incompatible avec le départ"),
+                            ]
+                            if fail
+                        ]
+                        if flags:
+                            st.warning("À vérifier • " + ", ".join(flags))
+                    if st.button("Retirer cette antenne", key=k(j + "del")):
+                        n["ends"].remove(t)
+                        refresh(review=True)
+            listed = [
+                {
+                    "Tronçon": node["name"],
+                    "Point desservi": t["name"],
+                    "Longueur (m)": t["length"],
+                    "Ø int. (mm)": t["diameter"],
+                    "Volume (L)": fmt(terminal_volume(t), 3) if min(t["length"], t["diameter"]) > 0 else "—",
+                    "T° max. (°C)": t["temp"],
+                    "Pièce de toilette": "Oui" if t["toilet"] else "Non",
+                }
+                for node in nodes
+                for t in node["ends"]
+            ]
+            if listed:
+                st.markdown("#### Ensemble de l’installation")
+                st.dataframe(listed, hide_index=True, width="stretch")
+                field(
+                    p,
+                    "terminals_ok",
+                    "Antennes recensées et températures vérifiées pour toute l’installation",
+                    help="Valide le recensement. Les écarts éventuels restent visibles.",
+                )
+            else:
+                st.info(
+                    "Aucune antenne saisie. Choisis le tronçon de départ et ajoute le premier point desservi."
+                )
     with plan:
         st.subheader("Schéma hydraulique à retour direct")
         st.caption(
@@ -3435,20 +3712,7 @@ def main():
                     key=k("freeze"),
                 )
             groups = tables(p, d)
-            a, b = st.columns(2)
-            try:
-                payload = pdf_export(p, d)
-                a.download_button(
-                    "Télécharger la note PDF",
-                    payload,
-                    filename + ".pdf",
-                    mime="application/pdf",
-                    type="primary",
-                    key=k("pdf"),
-                )
-            except ImportError:
-                st.error("Ajouter reportlab au fichier requirements.txt pour créer le PDF.")
-            b.download_button(
+            st.download_button(
                 "Détail des calculs CSV", csv_export(groups), filename + ".csv", mime="text/csv", key=k("csv")
             )
             st.caption(
@@ -3460,36 +3724,82 @@ def main():
             st.caption(
                 f"Résidu du bilan énergétique : {d['error_w']:.3g} W. Empreinte de la saisie : {d['reference']}."
             )
-    with org:
-        st.subheader("Courbe de pompe au réglage retenu")
-        field(p, "pump", "Modèle, vitesse et source")
-        field(p, "pump_curve", "Une paire par ligne, débit en l/h ; hauteur en mCE", kind="memo")
-        if d and d["hpump"] is not None:
-            st.info(
-                f"Hauteur disponible {fmt(d['hpump'])} mCE à {fmt(d['total'])} l/h. Comparaison ponctuelle uniquement."
-            )
-        st.subheader("Bibliothèque d’accessoires de l’affaire")
+    with report:
+        st.subheader("Rapport de l’installation")
         st.caption(
-            "La pose crée une copie indépendante. Les équipements existants conservent leurs données après suppression d’une fiche."
+            "Les coordonnées de l’opération, le rédacteur, la date, l’indice et les observations se renseignent dans « Affaire et méthode »."
         )
-        for a in p["catalog"]:
-            j = a["id"]
-            with st.container(border=True):
-                c1, c2, c3 = st.columns([2, 1, 1])
-                with c1:
-                    field(a, "name", "Désignation", j)
-                with c2:
-                    field(a, "count", "Quantité initiale", j)
-                with c3:
-                    field(a, "side", "Côté initial", j, options=list(SIDES))
-                device_fields(a, j)
-                field(a, "source", "Référence documentaire", j)
-                if st.button("Retirer de la bibliothèque", key=k(j + "delcat")):
-                    p["catalog"].remove(a)
-                    refresh()
-        if st.button("Nouvelle référence", key=k("newcat"), disabled=len(p["catalog"]) >= 300):
-            p["catalog"].append(accessory())
-            refresh()
+        if not d:
+            state.pop("current_report", None)
+            st.warning(
+                "Corrige les données qui bloquent le calcul pour éditer le rapport de cette installation."
+            )
+        else:
+            st.text(
+                f"{p['title']}   •   {p['number'] or 'N° à compléter'}   •   Indice {p['index']}   •   {p['day']}"
+            )
+            st.caption(scope_text(p))
+            a, b, c = st.columns(3)
+            a.metric("Débit de bouclage", fmt(d["total"] / 1000, 4) + " m³/h")
+            b.metric("HMT indicative", fmt(d["hmt"]) + " mCE" if d["hmt"] is not None else "Incomplète")
+            c.metric("Boucles", str(len(d["branches"])))
+            with st.expander("Détail de la HMT • chemin vers " + d["critical"]):
+                _, costs = pressure_breakdown(p, d)
+                st.dataframe(
+                    [
+                        dict(zip(["Poste", "Donnée retenue", "Perte (kPa)", "Hauteur (mCE)"], row))
+                        for row in costs
+                    ],
+                    hide_index=True,
+                    width="stretch",
+                )
+                st.caption(
+                    "Le chemin retenu inclut sa vanne terminale. Les pertes communes ne sont comptées qu’une fois. Si une donnée manque, la HMT reste incomplète."
+                )
+            if d["issues"] or d["limits"]:
+                st.warning(
+                    verdict(d)
+                    + " • Les écarts et réserves figurent dans les deux éditions. Vérifie-les avant diffusion."
+                )
+            edition = st.radio(
+                "Contenu du document",
+                ["Rapport détaillé", "Fiche de synthèse"],
+                horizontal=True,
+                key=k("edition"),
+            )
+            full = edition == "Rapport détaillé"
+            st.caption(
+                "Synthèse, contrôles, synoptique, justification de la HMT, calculs par tronçon, isolation, raccords, accessoires, équilibrage, antennes et méthode."
+                if full
+                else "Résultats clés, hypothèses générales et liste des remarques."
+            )
+            signature = (d["reference"], full, VERSION)
+            if state.get("current_report", (None,))[0] != signature:
+                state.pop("current_report", None)
+            if st.button("Générer le PDF", key=k("generate"), type="primary"):
+                try:
+                    with st.spinner("Préparation du rapport…"):
+                        state.current_report = (signature, pdf_export(p, d, full))
+                except ImportError:
+                    st.error("Ajouter reportlab au fichier requirements.txt pour créer le PDF.")
+                except Exception as exc:
+                    state.pop("current_report", None)
+                    st.error("Édition impossible. " + str(exc))
+            if "current_report" in state:
+                indice = re.sub(r"[^a-zA-Z0-9_-]", "_", p["index"])[:16]
+                st.download_button(
+                    "Télécharger le rapport détaillé" if full else "Télécharger la fiche de synthèse",
+                    state.current_report[1],
+                    filename + ("_Rapport_" if full else "_Synthese_") + "Ind" + indice + ".pdf",
+                    mime="application/pdf",
+                    on_click="ignore",
+                    key=k("pdf"),
+                )
+                st.caption(
+                    "PDF prêt • étude "
+                    + d["reference"]
+                    + ". Toute modification de l’étude nécessite une nouvelle génération."
+                )
     with info:
         a, b = st.columns(2)
         for ix, (key, label) in enumerate(
