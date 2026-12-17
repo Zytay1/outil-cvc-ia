@@ -15,7 +15,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -81,6 +81,73 @@ def labels(material):
     return {f"{i:g}/{o:g}": (i, o) for i, o in TUBES[material][1]}
 
 
+# NF EN 12828, exemple de classes, tube nu de diamètre extérieur <= 0,4 m.
+# ATEE, fiche de calcul BAR-TH-160 v39, tableau 4. Ul en W/(m.K), De en m.
+ISO_PHYS = "Épaisseur et λ"
+ISO_UL = "Ul saisi en W/(m·K)"
+ISO_CLASSES = {
+    f"Classe {i}": pair
+    for i, pair in enumerate(
+        [(3.3, 0.22), (2.6, 0.20), (2.0, 0.18), (1.5, 0.16), (1.1, 0.14), (0.8, 0.12)], 1
+    )
+}
+ISO_OPTIONS = [ISO_PHYS, *ISO_CLASSES, ISO_UL]
+KV_MODE, FIX_MODE, REF_MODE = "Kv", "kPa fixes", "kPa à débit de référence"
+LOSS_MODES = [KV_MODE, FIX_MODE, REF_MODE]
+# Hypothèses éditables, exemples de raccords sertis. Debrunner Acifer, p. 55, tableau 9.
+FITTINGS = {
+    "bend90": ("Coudes 90°", 0.7),
+    "bend45": ("Coudes 45°", 0.5),
+    "split": ("Tés en séparation", 1.3),
+    "merge": ("Tés en réunion", 0.9),
+    "through": ("Tés en passage direct ou autre", 0.0),
+}
+
+
+def pipe_options():
+    return dict(
+        thermal=ISO_PHYS,
+        ul_input=0.0,
+        fit_source="",
+        skip_margin=False,
+        fittings={k: dict(qty=0, coef=z) for k, (label, z) in FITTINGS.items()},
+    )
+
+
+def loss_options():
+    return dict(loss_mode=KV_MODE, kpa=0.0, q_ref=0.0)
+
+
+def fitting_count(b):
+    return sum(f["qty"] for f in b["fittings"].values())
+
+
+def fitting_zeta(b):
+    return math.fsum(f["qty"] * f["coef"] for f in b["fittings"].values())
+
+
+def access_loss(e, q):
+    """Perte totale au débit de circulation q en l/h. Appareils en série."""
+    if e["loss_mode"] == KV_MODE:
+        value = kv_loss(q, e["kv"])
+    else:
+        value = e["kpa"]
+        if e["loss_mode"] == REF_MODE:
+            require(e["q_ref"] > 0, "Débit de référence manquant.")
+            value *= (q / e["q_ref"]) ** 2
+    return e["count"] * value
+
+
+def device_description(e):
+    if e["loss_mode"] == KV_MODE:
+        return "Kv " + fmt(e["kv"], 4)
+    return (
+        fmt(e["kpa"], 3)
+        + " kPa"
+        + (" fixes" if e["loss_mode"] == FIX_MODE else " à " + fmt(e["q_ref"], 2) + " l/h")
+    )
+
+
 def pipe(L=15.0, mat=CU, size=AUTO):
     return dict(
         L=float(L),
@@ -94,6 +161,7 @@ def pipe(L=15.0, mat=CU, size=AUTO):
         tube_k=TUBES[mat][0],
         roughness=0.1,
         zeta=0.0,
+        **pipe_options(),
     )
 
 
@@ -102,7 +170,7 @@ def valve():
 
 
 def accessory():
-    return dict(id=uid(), name="Accessoire", side="Retour", kv=1.0, count=1, source="")
+    return dict(id=uid(), name="Accessoire", side="Retour", kv=1.0, count=1, source="", **loss_options())
 
 
 def terminal():
@@ -129,7 +197,7 @@ def segment(name, parent="", L=15.0, mat=CU):
 
 def project():
     return dict(
-        schema=2,
+        schema=3,
         title="Nouvelle étude",
         number="",
         address="",
@@ -262,7 +330,7 @@ def validate_schema(data):
 
     check(data, project(), "étude")
     require(
-        data["schema"] == 2 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
+        data["schema"] == 3 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
         "Version ou mode inconnu.",
     )
     require(data["nodes"], "Étude vide.")
@@ -270,14 +338,16 @@ def validate_schema(data):
         for s in ("a", "r"):
             b = n[s]
             require(
-                b["mat"] in TUBES and b["size"] in [AUTO, UNSET, FREE, *labels(b["mat"])],
+                b["thermal"] in ISO_OPTIONS
+                and b["mat"] in TUBES
+                and b["size"] in [AUTO, UNSET, FREE, *labels(b["mat"])],
                 "Tube incompatible avec le matériau.",
             )
         require(n["valve"]["kind"] in (MISSING, STAT, THERM, TA), "Type de vanne inconnu.")
         for a in n["equipment"]:
-            require(a["side"] in SIDES, "Position d’accessoire inconnue.")
+            require(a["side"] in SIDES and a["loss_mode"] in LOSS_MODES, "Position d’accessoire inconnue.")
     for a in data["catalog"]:
-        require(a["side"] in SIDES, "Côté inconnu.")
+        require(a["side"] in SIDES and a["loss_mode"] in LOSS_MODES, "Côté inconnu.")
     return data
 
 
@@ -288,7 +358,30 @@ def decode(blob):
         require(len(dict(pairs)) == len(pairs), "Clé JSON dupliquée.")
         return dict(pairs)
 
-    return validate_schema(json.loads(blob.decode("utf-8-sig"), object_pairs_hook=unique))
+    return migrate(json.loads(blob.decode("utf-8-sig"), object_pairs_hook=unique))
+
+
+def migrate(data):
+    """Import 2.0 et 2.1. Conserver intégralement les hypothèses thermiques et les Kv."""
+    if isinstance(data, dict) and data.get("schema") == 2:
+        data = deepcopy(data)
+
+        def extend(obj, options):
+            require(isinstance(obj, dict) and not set(obj).intersection(options), "Ancien format incohérent.")
+            obj.update(options)
+
+        try:
+            for n in data["nodes"]:
+                for s in ("a", "r"):
+                    extend(n[s], pipe_options())
+                for e in n["equipment"]:
+                    extend(e, loss_options())
+            for e in data["catalog"]:
+                extend(e, loss_options())
+            data["schema"] = 3
+        except (KeyError, TypeError) as err:
+            raise InputError("Sauvegarde V2 incomplète.") from err
+    return validate_schema(data)
 
 
 def hierarchy(nodes):
@@ -329,6 +422,13 @@ def flow(v, d):
 
 def u_linear(b, diam, he):
     di, de = diam
+    if b["thermal"] in ISO_CLASSES:
+        require(0 < de <= 400, "Classes applicables jusqu’à 400 mm de diamètre extérieur nu.")
+        slope, intercept = ISO_CLASSES[b["thermal"]]
+        return slope * (de / 1000) + intercept
+    if b["thermal"] == ISO_UL:
+        require(0 < b["ul_input"] <= 100, "Renseigner Ul en W/(m.K).")
+        return b["ul_input"]
     ext = de + 2 * b["insulation"]
     return (
         2
@@ -499,10 +599,30 @@ def compute(p):
             b = n[side]
             require(0 < b["L"] <= 10000, name + "renseigner une longueur positive par sens (≤ 10 000 m).")
             require(-50 <= b["ambient"] < target, name + "ambiance hors domaine de refroidissement.")
-            require(
-                0 <= b["insulation"] <= 500 and 0 < b["conductivity"] <= 2 and 0 < b["tube_k"] <= 1000,
-                name + "isolant ou conductivité invalide.",
-            )
+            tag = name + ("aller" if side == "a" else "retour") + " — "
+            if b["thermal"] == ISO_PHYS:
+                require(
+                    0 <= b["insulation"] <= 500 and 0 < b["conductivity"] <= 2 and 0 < b["tube_k"] <= 1000,
+                    tag + "épaisseur ou conductivité invalide.",
+                )
+            elif b["thermal"] == ISO_UL:
+                require(
+                    0 < b["ul_input"] <= 100, tag + "renseigner un Ul positif en W/(m.K) pour le tube isolé."
+                )
+                if b["size"] == AUTO:
+                    warnings.append(tag + "Ul imposé. Vérifier la valeur pour le diamètre retenu.")
+            elif b["size"] == FREE:
+                require(b["de"] <= 400, tag + "classe limitée à 400 mm de diamètre extérieur.")
+            for key, fit in b["fittings"].items():
+                require(
+                    0 <= fit["coef"] <= 1e4 and (not fit["qty"] or fit["coef"] > 0),
+                    tag + FITTINGS[key][0] + " — renseigner un coefficient zêta positif adapté.",
+                )
+            if fitting_count(b) and not b["fit_source"].strip():
+                limits.append(
+                    tag
+                    + "coefficients des raccords à confirmer pour le matériau, le diamètre et le trajet de l’eau."
+                )
             require(
                 0 <= b["roughness"] <= 1 and 0 <= b["zeta"] <= 1e4,
                 name + "rugosité ou coefficient singulier invalide.",
@@ -512,11 +632,20 @@ def compute(p):
                 require(b["size"] != AUTO, name + "fixer les deux tubes en vérification.")
         for a in n["equipment"]:
             require(
-                a["count"] >= 1 and 0.001 <= a["kv"] <= 100000 and a["name"].strip(),
-                name + "accessoire sans nom, quantité ou Kv valable.",
+                a["count"] >= 1 and a["name"].strip(),
+                name + "préciser le nom et la quantité de l’accessoire.",
             )
+            tag = name + a["name"] + " — "
+            if a["loss_mode"] == KV_MODE:
+                require(0.001 <= a["kv"] <= 100000, tag + "Kv invalide.")
+            else:
+                require(0 < a["kpa"] <= 1e6, tag + "saisir une perte unitaire positive en kPa.")
+                if a["loss_mode"] == REF_MODE:
+                    require(0.01 <= a["q_ref"] <= 1e6, tag + "renseigner le débit de référence en l/h.")
+                else:
+                    warnings.append(tag + "perte fixe. Revérifier au débit de bouclage retenu.")
             if not a["source"].strip():
-                limits.append(name + "Kv à documenter pour " + a["name"] + ".")
+                limits.append(tag + "source de la perte de charge à préciser.")
     draw, w = inlet_draw(p, N, ch, order)
     warnings.extend(w)
     diam = {}
@@ -658,7 +787,7 @@ def compute(p):
             prefix = msg + side + " — "
             if di < MIN_D[b["mat"]] or (b["mat"] == PER and de < 16) or (b["mat"] == CU and de < 14):
                 issues.append(prefix + "diamètre inférieur au minimum pour le matériau.")
-            if b["insulation"] <= 0 or u[i, s] > 0.0033 * de + 0.22 + EPS:
+            if (b["thermal"] == ISO_PHYS and b["insulation"] <= 0) or u[i, s] > 0.0033 * de + 0.22 + EPS:
                 issues.append(prefix + "isolation absente ou Ul supérieur au plafond du § 4.2.")
             v = speed(Q[i], di)
             vp = speed(draw[i]["draw"] * 3600, di) if s == "a" and draw[i]["draw"] else None
@@ -680,8 +809,10 @@ def compute(p):
                 issues.append(prefix + "perte linéique supérieure au critère retenu.")
             if 2300 <= reynold < 4000:
                 warnings.append(prefix + "régime de transition, incertitude sur le frottement.")
-            extra = lin * p["margin"] / 100 + b["zeta"] * v**2 / 2
-            devices = sum(a["count"] * kv_loss(Q[i], a["kv"]) for a in n["equipment"] if a["side"] == side)
+            margin = 0.0 if b["skip_margin"] else lin * p["margin"] / 100
+            fit_loss = fitting_zeta(b) * v**2 / 2
+            extra = margin + fit_loss + b["zeta"] * v**2 / 2
+            devices = math.fsum(access_loss(a, Q[i]) for a in n["equipment"] if a["side"] == side)
             watts = C * Q[i] * (t0 - t1)
             loss_total += watts
             parts[s] = dict(
@@ -695,6 +826,9 @@ def compute(p):
                 w=watts,
                 lin=lin,
                 extra=extra,
+                margin=margin,
+                fit_loss=fit_loss,
+                other_loss=b["zeta"] * v**2 / 2,
                 devices=devices,
                 dp=lin + extra + devices,
                 re=reynold,
@@ -729,7 +863,15 @@ def compute(p):
     require(residual <= max(1e-6, 0.001 * loss_total), "Échec du bilan énergétique.")
     if not endings and p["terminals_ok"]:
         limits.append("Aucune antenne renseignée. Vérification des puisages non effectuée.")
-    if any(n[s]["zeta"] for n in N.values() for s in ("a", "r")) and p["margin"]:
+    if (
+        any(
+            not n[s]["skip_margin"]
+            and (n[s]["zeta"] or fitting_count(n[s]) or any(e["side"] == label for e in n["equipment"]))
+            for n in N.values()
+            for s, label in zip(("a", "r"), SIDES)
+        )
+        and p["margin"]
+    ):
         warnings.append(
             "Singularités détaillées et majoration cumulées. Vérifier l’absence de double compte."
         )
@@ -935,14 +1077,14 @@ def tables(p, d):
         )
     add(
         "Pertes de charge au bouclage",
-        "Tronçon|Sens|Re|Pa/m|Tubes kPa|Maj. + zêta kPa|Access. kPa|Total kPa",
+        "Tronçon|Sens|Re|Pa/m|Tubes kPa|Maj. kPa|Raccords kPa|Autres zêta kPa|Access. kPa|Total kPa",
         [
             [
                 x["name"],
                 side,
                 fmt(x[s]["re"], 0),
                 fmt(x[s]["lin"] * 1000 / N[x["id"]][s]["L"], 1),
-                *[fmt(x[s][k], 3) for k in ("lin", "extra", "devices", "dp")],
+                *[fmt(x[s][k], 3) for k in ("lin", "margin", "fit_loss", "other_loss", "devices", "dp")],
             ]
             for x in d["rows"]
             for s, side in zip(("a", "r"), SIDES)
@@ -984,17 +1126,19 @@ def tables(p, d):
     )
     add(
         "Hypothèses par tronçon",
-        "Tronçon|Sens|Air °C|Isol. mm|Lambda isol.|Lambda tube|Rug. mm|Zêta",
+        "Tronçon|Sens|Air °C|Isolation|Isol. mm|Lambda isol.|Lambda tube|Rug. mm|Autres zêta|Maj. %",
         [
             [
                 n["name"],
                 side,
                 fmt(n[s]["ambient"]),
-                fmt(n[s]["insulation"]),
-                fmt(n[s]["conductivity"], 4),
-                fmt(n[s]["tube_k"], 3),
+                n[s]["thermal"],
+                fmt(n[s]["insulation"] if n[s]["thermal"] == ISO_PHYS else None),
+                fmt(n[s]["conductivity"] if n[s]["thermal"] == ISO_PHYS else None, 4),
+                fmt(n[s]["tube_k"] if n[s]["thermal"] == ISO_PHYS else None, 3),
                 fmt(n[s]["roughness"], 5),
                 fmt(n[s]["zeta"]),
+                fmt(0 if n[s]["skip_margin"] else p["margin"], 2),
             ]
             for n in p["nodes"]
             for s, side in zip(("a", "r"), SIDES)
@@ -1018,16 +1162,39 @@ def tables(p, d):
         ],
     )
     add(
+        "Coudes et tés au débit de bouclage",
+        "Tronçon|Sens|Raccord|Qté|Zêta unitaire|Zêta total|v m/s|Perte kPa|Justificatif",
+        [
+            [
+                x["name"],
+                side,
+                FITTINGS[key][0],
+                str(f["qty"]),
+                fmt(f["coef"], 4),
+                fmt(f["qty"] * f["coef"], 4),
+                fmt(x[s]["v"], 4),
+                fmt(f["qty"] * f["coef"] * x[s]["v"] ** 2 / 2, 5),
+                N[x["id"]][s]["fit_source"] or "À confirmer",
+            ]
+            for x in d["rows"]
+            for s, side in zip(("a", "r"), SIDES)
+            for key, f in N[x["id"]][s]["fittings"].items()
+            if f["qty"]
+        ],
+    )
+    add(
         "Accessoires localisés",
-        "Tronçon|Sens|Référence|Qté|Kv|Perte kPa|Source",
+        "Tronçon|Sens|Référence|Qté|Donnée unitaire|REC l/h|Unité kPa|Total kPa|Source",
         [
             [
                 x["name"],
                 a["side"],
                 a["name"],
                 str(a["count"]),
-                fmt(a["kv"], 4),
-                fmt(kv_loss(x["q"], a["kv"]) * a["count"], 3),
+                device_description(a),
+                fmt(x["q"], 2),
+                fmt(access_loss(a, x["q"]) / a["count"], 4),
+                fmt(access_loss(a, x["q"]), 4),
                 a["source"] or "À vérifier",
             ]
             for x in d["rows"]
@@ -1336,7 +1503,10 @@ def pdf_export(p, d):
 NOTES = [
     "Référence de calcul : NF DTU 60.11 P1-2, août 2013, § 4 et 5, pour habitation et bureaux. Autres usages selon marché. À la mise en service puis en exploitation, ajuster les températures calculées à la baisse selon les contraintes réglementaires et les conditions réelles.",
     "Arbre aller et retour direct de même topologie, une production, un circulateur, aucun puisage pendant le bouclage. Les débits imposés sont des hypothèses à vérifier sur site. L'outil ne résout pas la distribution réelle d'une installation non équilibrée.",
-    "Ul selon § 5.3.1 avec résistances cylindriques et conductivités en W/(m.K). Eau à 1 000 kg/m³ et 4 180 J/(kg.K). Température calculée par intégration exponentielle à Ul constant par tronçon, mélange pondéré par les débits.",
+    "Isolation par épaisseur et lambda selon le § 5.3.1, par Ul fourni ou par plafond de classe en fonction du diamètre extérieur nu (NF EN 12828, ATEE BAR-TH-160 v39, tableau 4). La classe saisie doit être justifiée par le produit posé.",
+    "Pertes des raccords en kPa au bouclage, par quantité × zêta × vitesse au carré / 2. Valeurs initiales indicatives, Debrunner Acifer, système à sertir, tableau 9 p. 55. Vérifier les coefficients du fabricant et la section de référence. Attribuer une seule fois les singularités, les accessoires et les majorations.",
+    "Accessoires en série. Au choix, Kv, perte fixe unitaire à actualiser si le débit change ou perte à un débit connu avec correction quadratique pour une résistance fixe.",
+    "Eau à 1 000 kg/m³ et 4 180 J/(kg.K). Température calculée par intégration exponentielle à Ul constant par tronçon, mélange pondéré par les débits.",
     "Initialisation au demi-écart sur la partie propre des boucles, seuil 0,20 m/s puis itérations sur le point froid. 0,50 m/s conseillé en retour de boucle. Collecteur sous 1 m/s. Les choix plus sévères sont des critères de projet.",
     "Darcy-Weisbach, viscosité approchée à la température moyenne, 64/Re sous 2 300 puis Colebrook. Les kPa incluent les majorations et accessoires renseignés. Les pertes des chemins excluent la vanne terminale, le générateur et les équipements généraux distincts.",
     "L'aller au puisage est un préchoix sur vitesse ou minimum saisi. Vérifier NF DTU 60.11 P1-1, pression disponible, simultanéité et abaque des petits groupes. Guide Cegibat, Le dimensionnement des réseaux bouclés, p. 42 à 47.",
@@ -1619,7 +1789,8 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
     for i in order:
         for s, side in enumerate(SIDES):
             items = [a for a in N[i]["equipment"] if a["side"] == side]
-            if not items:
+            b = N[i][("a", "r")[s]]
+            if not items and not fitting_count(b):
                 continue
             x = 218 if i == header else coords[i] + (30 if s else -30)
             y = (
@@ -1627,10 +1798,21 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
                 if i == header
                 else base - (depth[i] - 1) * 234 + (22 if s else (-12 if children[i] else -102))
             )
-            info = " • ".join(f"{e['count']} × {e['name']} (Kv {e['kv']:g})" for e in items)
+            details = [f"{e['count']} × {e['name']} ({device_description(e)})" for e in items]
+            details.extend(
+                f"{f['qty']} × {FITTINGS[key][0]} (ζ {f['coef']:g})"
+                for key, f in b["fittings"].items()
+                if f["qty"]
+            )
+            if i in rows:
+                calc = rows[i][("a", "r")[s]]
+                details.append(
+                    "Raccords et accessoires " + fmt(calc["devices"] + calc["fit_loss"], 4) + " kPa"
+                )
+            info = " • ".join(details)
             target(i, "select", side + " · " + info)
             emit(f'<circle cx="{x}" cy="{y}" r="10" fill="white" stroke="{dark}" stroke-width="1.6"/>')
-            text(x, y + 3.5, sum(a["count"] for a in items), 10, dark, 700, "middle")
+            text(x, y + 3.5, sum(a["count"] for a in items) + fitting_count(b), 10, dark, 700, "middle")
             emit("</g>")
     text(
         width - 14,
@@ -1664,6 +1846,12 @@ def map_defaults(p):
             **{
                 s: dict(
                     L=n[s]["L"],
+                    thermal=n[s]["thermal"],
+                    ul_input=n[s]["ul_input"],
+                    insulation=n[s]["insulation"],
+                    conductivity=n[s]["conductivity"],
+                    fittings=n[s]["fittings"],
+                    skip_margin=n[s]["skip_margin"],
                     size=n[s]["size"],
                     mat=n[s]["mat"],
                     options=list(dict.fromkeys([AUTO, *labels(n[s]["mat"]), n[s]["size"]])),
@@ -1717,6 +1905,9 @@ def map_command(study, event):
                 for side in ("a", "r"):
                     new[side] = deepcopy(n[side])
                     new[side]["zeta"] = 0.0
+                    new[side]["skip_margin"] = False
+                    for fit in new[side]["fittings"].values():
+                        fit["qty"] = 0
                     if p["mode"] == CALC:
                         new[side]["size"] = AUTO
                 if op == "extend" and not kids[i]:
@@ -1738,6 +1929,20 @@ def map_command(study, event):
                 size = event.get(side + "size")
                 require(size in [AUTO, *labels(b["mat"]), b["size"]], "Tube indisponible.")
                 b["size"] = size
+                if side + "_thermal" in event:
+                    pre = side + "_"
+                    b["thermal"] = event[pre + "thermal"]
+                    require(b["thermal"] in ISO_OPTIONS, "Isolation inconnue.")
+                    if b["thermal"] == ISO_UL:
+                        b["ul_input"] = number(pre + "ul_input", 100)
+                    elif b["thermal"] == ISO_PHYS:
+                        b["insulation"] = number(pre + "insulation", 500)
+                        b["conductivity"] = number(pre + "conductivity", 2)
+                    b["skip_margin"] = event[pre + "skip_margin"]
+                    for key, f in b["fittings"].items():
+                        qty = number(pre + key, 1e5)
+                        require(qty.is_integer(), "La quantité doit être entière.")
+                        f.update(qty=int(qty), coef=number(pre + key + "_z", 1e4))
         if op == "edit":
             new["draw"] = number("draw", 1e7)
             new["q"] = number("q", 1e6)
@@ -1902,6 +2107,7 @@ export default function({data,parentElement,setTriggerValue}) {
      else{c.value=value;c.required=true;l.append(c)}
      if(type==='number'){c.min=0;c.step='any'}
      if(key==='name'){c.maxLength=300;l.className='wide'}
+     c.oninvalid=()=>{const group=c.closest('details'); if(group) group.open=true;};
      controls[key]=c;fields.append(l);
    }
    if(!del){
@@ -1934,16 +2140,63 @@ export default function({data,parentElement,setTriggerValue}) {
          grid.append(c.parentElement);
        });
      }
+     if(edit)for(const side of ['a','r']){
+       const tube=n[side], pre=side+'_';
+       const details=document.createElement('details'), summary=document.createElement('summary');
+       details.className='wide';
+       summary.textContent=(side==='a'?'Aller':'Retour')+' • isolation, coudes et tés';
+       details.append(summary);
+       const grid=document.createElement('div');grid.className='appliances';details.append(grid);
+       fields.append(details);
+       function put(key,title,value,type='number',options=[]){
+          field(pre+key,title,value,type,options);
+          const c=controls[pre+key];
+          grid.append(c.parentElement);
+          return c;
+       }
+       const mode=put('thermal','Isolation',tube.thermal,'select',data.iso);
+       mode.parentElement.className='wide';
+       const u=put('ul_input','Ul du tube isolé (W/m·K)',tube.ul_input);
+       u.parentElement.className='wide';u.max=100;
+       const t=put('insulation','Épaisseur (mm)',tube.insulation);t.max=500;
+       const k=put('conductivity','λ isolant (W/m·K)',tube.conductivity);k.max=2;
+       function update(){
+          for(const input of [t,k,u]){
+             const show=input===u?mode.value===data.iso[data.iso.length-1]:mode.value===data.iso[0];
+             input.disabled=!show;input.parentElement.style.display=show?'flex':'none';
+          }
+       }
+       mode.onchange=update;update();
+       const note=document.createElement('div');note.className='wide';
+       note.textContent='Quantités et ζ unitaires • vérifier les valeurs fabricant, en particulier le trajet dans les tés.';
+       grid.append(note);
+       for(const [key,title] of Object.entries(data.fitNames)){
+          const f=tube.fittings[key];
+          const qt=put(key,title,f.qty);qt.step=1;qt.max=100000;
+          const coef=put(key+'_z','ζ unitaire',f.coef);coef.max=10000;
+       }
+       put('skip_margin','Exclure la majoration de '+data.margin+' % sur ce tube',tube.skip_margin,'checkbox');
+     }
      if(end)field('move','Transférer aussi les appareils et antennes en bout de ligne avec les données de puisage',true,'checkbox');
    }
    submit.textContent=del?"Confirmer la suppression":edit?"Appliquer":"Créer le tronçon";
    submit.className=del?'danger':'';
    submit.disabled=del?Object.keys(data.nodes).length===1:!edit&&Object.keys(data.nodes).length>=300;
    if(!del && submit.disabled)el('#alert').textContent="Limite de 300 tronçons atteinte.";
+
    box.onsubmit=e=>{
      e.preventDefault();
      const obj={accept:del,transfer:end};
-     for(const [key,c] of Object.entries(controls))obj[key]=c.type==='checkbox'?c.checked:c.type==='number'?c.valueAsNumber:c.value.trim();
+     for(const [key,c] of Object.entries(controls))if(!c.disabled)obj[key]=c.type==='checkbox'?c.checked:c.type==='number'?c.valueAsNumber:c.value.trim();
+     if(edit)for(const side of ['a','r']){
+        const pre=side+'_';
+        const bad=Object.keys(data.fitNames).find(x=>obj[pre+x]>0 && !(obj[pre+x+'_z']>0));
+        const wrong=bad?pre+bad+'_z':obj[pre+'ul_input']===0?pre+'ul_input':obj[pre+'conductivity']===0?pre+'conductivity':null;
+        if(wrong){
+          const c=controls[wrong];c.closest('details').open=true;c.focus();
+          el('#alert').textContent="Indiquer une valeur strictement positive pour ce champ.";return;
+        }
+     }
      for(const key of Object.keys(obj)){
        if(key.startsWith('dev_')){
          if(!obj.fixtures)obj.fixtures={};
@@ -2027,6 +2280,9 @@ def main():
 
     if "study" not in state:
         replace(demonstration())
+    elif state.study.get("schema") == 2:
+        replace(migrate(state.study), state.get("selection"))
+        state.pop("hydro_undo", None)
     if "message" in state:
         st.warning(state.pop("message"))
     p = state.study
@@ -2067,7 +2323,15 @@ def main():
             st.text_area(label, value=v, max_chars=3000, **kw)
         elif isinstance(v, str):
             st.text_input(label, value=v, max_chars=300, **kw)
-        elif type(v) is int:
+        elif type(v) is int and key not in (
+            "coef",
+            "conductivity",
+            "insulation",
+            "ul_input",
+            "kpa",
+            "q_ref",
+            "kv",
+        ):
             st.number_input(label, min_value=0, max_value=100000, step=1, value=v, **kw)
         else:
             st.number_input(
@@ -2077,6 +2341,30 @@ def main():
                 format="%.5f" if step and step < 0.01 else "%.3f",
                 placeholder="À renseigner",
                 **kw,
+            )
+
+    def device_fields(e, j, rate=None):
+        left, right = st.columns(2)
+        with left:
+            field(e, "loss_mode", "Mode de perte de charge", j, options=LOSS_MODES)
+        with right:
+            if e["loss_mode"] == KV_MODE:
+                field(e, "kv", "Kv en service", j, step=0.01)
+            else:
+                field(e, "kpa", "PdC unitaire (kPa)", j, step=0.01)
+                if e["loss_mode"] == REF_MODE:
+                    field(e, "q_ref", "Débit de référence (l/h)", j, step=1.0)
+        if e["loss_mode"] == FIX_MODE:
+            st.caption(
+                "Valeur fixe par appareil au débit de bouclage étudié. Si le débit change, revérifier la perte."
+            )
+        if e["loss_mode"] == REF_MODE:
+            st.caption(
+                "Perte corrigée par le carré du rapport des débits. Réservé aux accessoires à résistance fixe."
+            )
+        if rate is not None:
+            st.caption(
+                f"{e['count']} × {fmt(access_loss(e,rate)/e['count'],4)} kPa = {fmt(access_loss(e,rate),4)} kPa à {fmt(rate,2)} l/h"
             )
 
     def switch():
@@ -2258,6 +2546,9 @@ def main():
             data=dict(
                 svg=hydraulic_svg(p, d, state.selection, True),
                 nodes=map_defaults(p),
+                iso=ISO_OPTIONS,
+                fitNames={k: info[0] for k, info in FITTINGS.items()},
+                margin=p["margin"],
                 selected=state.selection,
                 project=state.generation,
                 revision=state.generation + "-" + stamp,
@@ -2376,12 +2667,80 @@ def main():
                     field(b, "L", "Longueur (m)", scope, step=1.0)
                 with a2:
                     field(b, "ambient", "Air ambiant (°C)", scope, step=1.0)
-                with a1:
-                    field(b, "insulation", "Isolant (mm)", scope, step=1.0)
-                with a2:
-                    field(b, "conductivity", "λ isolant (W/m.K)", scope, step=0.001)
-                with st.expander("Tube et pertes singulières"):
-                    field(b, "tube_k", "λ tube équivalent (W/m.K)", scope, step=0.01)
+                field(
+                    b,
+                    "thermal",
+                    "Isolation du tronçon",
+                    scope,
+                    options=ISO_OPTIONS,
+                    help="Classe selon le diamètre extérieur du tube nu, Ul de l’ensemble isolé, ou calcul à partir de l’épaisseur et de la conductivité.",
+                )
+                if b["thermal"] == ISO_PHYS:
+                    t1, t2 = st.columns(2)
+                    with t1:
+                        field(b, "insulation", "Isolant (mm)", scope, step=1.0)
+                    with t2:
+                        field(b, "conductivity", "λ isolant (W/m.K)", scope, step=0.001)
+                elif b["thermal"] == ISO_UL:
+                    field(b, "ul_input", "Ul du tube isolé (W/m·K)", scope, step=0.001)
+                    st.caption(
+                        "Coefficient linéique de l’ensemble tube et isolant. Pour un λ d’isolant, utiliser Épaisseur et λ."
+                    )
+                else:
+                    slope, intercept = ISO_CLASSES[b["thermal"]]
+                    st.caption(
+                        f"Ul maximal de la classe retenu pour le calcul • {fmt(slope,1)} × Ø extérieur nu (m) + {fmt(intercept)}. Vérifier la classe du produit posé."
+                    )
+                part = next((x[s] for x in d["rows"] if x["id"] == i), None) if d else None
+                if part:
+                    st.caption(
+                        f"Ul retenu {fmt(part['ul'],5)} W/(m·K)  ·  Déperdition {fmt(part['w']/b['L'],2)} W/m"
+                    )
+                with st.expander("Coudes, tés et autres singularités", expanded=bool(fitting_count(b))):
+                    st.caption(
+                        "Compter chaque raccord une fois sur le trajet considéré. Les ζ proposés sont indicatifs. Adapter au modèle, au diamètre et au sens du flux."
+                    )
+                    for key, (title, initial) in FITTINGS.items():
+                        fit = b["fittings"][key]
+                        left, right = st.columns([1.5, 1])
+                        with left:
+                            field(fit, "qty", title, scope + key, help="Quantité sur ce tube uniquement.")
+                        with right:
+                            field(
+                                fit,
+                                "coef",
+                                "ζ unitaire",
+                                scope + key,
+                                step=0.01,
+                                help=title + " • coefficient du fabricant rapporté à la vitesse du tronçon.",
+                            )
+                    if any(f["qty"] and f["coef"] <= 0 for f in b["fittings"].values()):
+                        st.warning("Préciser le ζ du raccord avant le calcul.")
+                    field(b, "fit_source", "Fiche ou justification des ζ", scope)
+                    field(
+                        b,
+                        "zeta",
+                        "Autres singularités · somme des ζ",
+                        scope,
+                        help="Hors coudes, tés et accessoires déjà comptabilisés.",
+                    )
+                    field(
+                        b,
+                        "skip_margin",
+                        f"Exclure la majoration de {fmt(p['margin'],1)} % sur ce tube",
+                        scope,
+                    )
+                    if p["margin"] and not b["skip_margin"] and (fitting_count(b) or b["zeta"]):
+                        st.caption(
+                            "La majoration forfaitaire reste ajoutée. Cocher la case si elle couvre les mêmes singularités."
+                        )
+                    if part:
+                        st.caption(
+                            f"Raccords • ζ total {fmt(fitting_zeta(b),3)} · {fmt(part['fit_loss'],5)} kPa. Autres ζ · {fmt(part['other_loss'],5)} kPa. Majoration · {fmt(part['margin'],5)} kPa."
+                        )
+                with st.expander("Caractéristiques du tube"):
+                    if b["thermal"] == ISO_PHYS:
+                        field(b, "tube_k", "λ tube équivalent (W/m.K)", scope, step=0.01)
                     field(
                         b,
                         "roughness",
@@ -2390,7 +2749,6 @@ def main():
                         step=0.001,
                         help="0,10 mm pour le scénario avec dépôts du § 5.5. Adapter au projet.",
                     )
-                    field(b, "zeta", "Somme des coefficients ζ", scope)
                 if d:
                     y = next(r for r in d["rows"] if r["id"] == i)[s]
                     st.caption(
@@ -2456,18 +2814,21 @@ def main():
                         st.caption(
                             "IMI TA-Therm ZERO • Kv 0,30 au préréglage. Plage 35–80 °C. Modulation hors calcul."
                         )
-        with st.expander(f"Accessoires du tronçon ({len(n['equipment'])})"):
+        with st.expander("Accessoires du tronçon · Kv ou kPa", expanded=bool(n["equipment"])):
+            st.caption(
+                "Quantité en série. Un seul calcul par accessoire. Ne pas ressaisir la même perte dans les singularités ou les pertes communes."
+            )
             for e in n["equipment"]:
                 j = e["id"]
-                cols = st.columns([2, 1, 1, 1])
+                st.divider()
+                cols = st.columns([2, 1, 1])
                 with cols[0]:
                     field(e, "name", "Référence", j)
                 with cols[1]:
                     field(e, "side", "Position", j, options=list(SIDES))
                 with cols[2]:
-                    field(e, "kv", "Kv", j, step=0.01)
-                with cols[3]:
                     field(e, "count", "Quantité", j)
+                device_fields(e, j, next(x["q"] for x in d["rows"] if x["id"] == i) if d else None)
                 field(e, "source", "Notice ou hypothèse", j)
                 dest = st.selectbox(
                     "Tronçon destinataire",
@@ -2539,7 +2900,7 @@ def main():
     with plan:
         st.subheader("Schéma hydraulique à retour direct")
         st.caption(
-            "Le fichier SVG reprend le dessin et les valeurs affichées, sans les boutons. Les pastilles numérotées sur les tubes regroupent les accessoires. La note PDF conserve son schéma de raccordement."
+            "Le fichier SVG reprend le dessin et les valeurs affichées, sans les boutons. Les pastilles numérotées sur les tubes regroupent les raccords et accessoires par sens. Survoler les pastilles pour afficher le détail. La note PDF conserve son schéma de raccordement."
         )
         try:
             drawing = hydraulic_svg(p, d)
@@ -2619,9 +2980,10 @@ def main():
                 with c1:
                     field(a, "name", "Désignation", j)
                 with c2:
-                    field(a, "kv", "Kv en service", j, step=0.01)
+                    field(a, "count", "Quantité initiale", j)
                 with c3:
                     field(a, "side", "Côté initial", j, options=list(SIDES))
+                device_fields(a, j)
                 field(a, "source", "Référence documentaire", j)
                 if st.button("Retirer de la bibliothèque", key=k(j + "delcat")):
                     p["catalog"].remove(a)
@@ -2649,6 +3011,9 @@ def main():
         st.subheader("Méthode et limites")
         for t in NOTES:
             st.write(t)
+        st.markdown(
+            "[Classes d’isolation • ATEE, tableau 4](https://atee.fr/system/files/2022-02/BAR-TH-160_FC_Isolation%20d%27un%20reseau%20hydraulique%20de%20chauffage%20ou%20ECS%20v39.pdf#page=9)  •  [Raccords • tableau 9](https://www.d-a.ch/da/download-center/catalogue/adduction-d%27eau-et-technique-du-b%C3%A2timent/syst%C3%A8me-%C3%A0-sertir-d-a-chauffage-n%C2%B02-2.pdf#page=55)"
+        )
         st.markdown(
             "[Guide Cegibat](https://cegibat.grdf.fr/sites/default/files/assets/GUIDE%20bouclage-Fev%202021-FF.pdf)  •  [Notice IMI](https://cdn.tessa.imihy.eimed-project.de/608048/TA-Therm_ZERO_FR_low.pdf)  •  [Arrêté du 23 juin 1978](https://www.legifrance.gouv.fr/loda/id/LEGITEXT000006074117)"
         )
