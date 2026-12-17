@@ -4,6 +4,7 @@ Lancement : streamlit run app.py. Importable sans lancer l'interface.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import csv
 import hashlib
 import html
@@ -15,7 +16,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -62,6 +63,36 @@ SIDES = ("Aller", "Retour")
 EPS = 1e-8
 C = 4180 / 3600  # Wh/(l.K) pour rho = 1 000 kg/m³
 G = 9.81  # kPa/mCE
+
+
+# Les diagnostics transportent la destination dès le calcul, sans analyser les
+# libellés, les noms de tronçons ou les désignations d'accessoires.
+class Finding(str):
+    """Compatible avec les rapports texte et le moteur indépendant de Streamlit."""
+
+    def __new__(cls, message, field="", node="", scope="", tip=""):
+        obj = super().__new__(cls, message)
+        obj.field = field
+        obj.node = node
+        obj.scope = scope or node or "p"
+        obj.tip = tip
+        return obj
+
+
+def curve_checked(raw, node=""):
+    try:
+        return curve(raw, pump=not node)
+    except InputError as exc:
+        msg = Finding(str(exc), "turns", node, node + "van") if node else Finding(str(exc), "pump_curve")
+        raise InputError(msg) from exc
+
+
+def valve_field(v):
+    if not v["turns"].strip():
+        return "turns"
+    if v["passage"] <= 0:
+        return "passage"
+    return "source" if not v["source"].strip() else "name"
 
 
 class InputError(ValueError):
@@ -388,7 +419,13 @@ def hierarchy(nodes):
     N = {n["id"]: n for n in nodes}
     require(len(N) == len(nodes) > 0, "Repères internes en double ou réseau vide.")
     names = [n["name"].strip().casefold() for n in nodes]
-    require(all(names) and len(set(names)) == len(names), "Utiliser un nom unique et non vide par tronçon.")
+    seen = set()
+    for node, normalized in zip(nodes, names):
+        require(
+            normalized and normalized not in seen,
+            Finding("Utiliser un nom unique et non vide par tronçon.", "name", node["id"]),
+        )
+        seen.add(normalized)
     children = {i: [] for i in N}
     roots = []
     for i, n in N.items():
@@ -396,12 +433,19 @@ def hierarchy(nodes):
         if not parent:
             roots.append(i)
         else:
-            require(parent in N, f"{n['name']} : parent inconnu.")
+            require(parent in N, Finding(f"{n['name']} : parent inconnu.", "parent", i))
             children[parent].append(i)
     order = roots[:]
     for i in order:
         order.extend(children[i])
-    require(len(order) == len(N), "Cycle détecté. Seuls les arbres à retour direct sont pris en charge.")
+    if len(order) != len(N):
+        raise InputError(
+            Finding(
+                "Cycle détecté. Seuls les arbres à retour direct sont pris en charge.",
+                "parent",
+                next(i for i in N if i not in order),
+            )
+        )
     paths = {}
     leaves = {}
     for i in order:
@@ -515,13 +559,22 @@ def inlet_draw(p, N, ch, order):
         manual = q > 0
         require(
             q >= 0 and n["min_a"] >= 0 and 0 < n["vmax"] <= 5,
-            msg + "débit, diamètre minimal ou vitesse aller invalide.",
+            Finding(
+                msg + "débit, diamètre minimal ou vitesse aller invalide.",
+                "min_a" if n["min_a"] < 0 else ("vmax" if not 0 < n["vmax"] <= 5 else "draw"),
+                i,
+            ),
         )
         if not manual:
-            require(p["usage"] == HOME, msg + "renseigner le débit de puisage de projet pour cet usage.")
+            require(
+                p["usage"] == HOME,
+                Finding(msg + "renseigner le débit de puisage de projet pour cet usage.", "draw", i),
+            )
             require(
                 not any(out[c]["manual"] for c in ch[i]),
-                msg + "confirmer le débit total de puisage en amont des valeurs imposées.",
+                Finding(
+                    msg + "confirmer le débit total de puisage en amont des valeurs imposées.", "draw", i
+                ),
             )
             if count > 5:
                 q = gross * 0.8 / math.sqrt(count - 1)
@@ -529,20 +582,35 @@ def inlet_draw(p, N, ch, order):
                 coeff = f" Coefficients cumulés : {weight:g}." if weight is not None else ""
                 require(
                     count and n["min_a"] > 0,
-                    msg
-                    + f"{count} appareil(s)."
-                    + coeff
-                    + " Renseigner le Ø minimal issu de l’abaque P1-1 ou un débit de projet justifié.",
+                    Finding(
+                        msg
+                        + f"{count} appareil(s)."
+                        + coeff
+                        + " Renseigner le Ø minimal issu de l’abaque P1-1 ou un débit de projet justifié.",
+                        "min_a" if count else "draw",
+                        i,
+                        tip="Saisir le débit de projet ou compléter les appareils et, pour un petit groupe, le diamètre minimal justifié.",
+                    ),
                 )
                 q = 0.0
                 warnings.append(
-                    msg + "dimensionné par Ø d’abaque saisi. Vitesse de puisage non évaluée sans débit."
+                    Finding(
+                        msg + "dimensionné par Ø d’abaque saisi. Vitesse de puisage non évaluée sans débit.",
+                        "draw",
+                        i,
+                    )
                 )
         if manual and count <= 5 and n["min_a"] <= 0:
-            warnings.append(msg + "débit imposé. Vérifier le Ø minimal de l’aller auprès du BE.")
+            warnings.append(
+                Finding(msg + "débit imposé. Vérifier le Ø minimal de l’aller auprès du BE.", "min_a", i)
+            )
         if q and any(out[c]["draw"] > q + EPS for c in ch[i]):
             warnings.append(
-                msg + "débit de puisage inférieur à celui d’un tronçon aval. Vérifier la simultanéité."
+                Finding(
+                    msg + "débit de puisage inférieur à celui d’un tronçon aval. Vérifier la simultanéité.",
+                    "draw",
+                    i,
+                )
             )
         out[i] = dict(draw=q, count=count, weight=weight, manual=manual)
     return out, warnings
@@ -559,93 +627,199 @@ def compute(p):
     target = p["target"]
     require(
         50 < target < start <= 90,
-        "Exiger 50 °C < objectif de point froid < départ ≤ 90 °C. Objectif de calcul avec marge (§ 5).",
+        Finding(
+            "Exiger 50 °C < objectif de point froid < départ ≤ 90 °C. Objectif de calcul avec marge (§ 5).",
+            "start" if not 50 < start <= 90 else "target",
+        ),
     )
-    require(0 < p["he"] <= 200 and 0 <= p["margin"] <= 100, "Échange extérieur ou majoration invalide.")
-    require(p["generator"] is None or p["generator"] >= 0, "Perte de production négative.")
-    require(p["general_kv"] is None or p["general_kv"] >= 0.001, "Kv général invalide.")
+    require(
+        0 < p["he"] <= 200 and 0 <= p["margin"] <= 100,
+        Finding("Échange extérieur ou majoration invalide.", "he" if not 0 < p["he"] <= 200 else "margin"),
+    )
+    require(
+        p["generator"] is None or p["generator"] >= 0, Finding("Perte de production négative.", "generator")
+    )
+    require(
+        p["general_kv"] is None or p["general_kv"] >= 0.001, Finding("Kv général invalide.", "general_kv")
+    )
     require(
         0.2 <= p["vmax_col"] < 1 and 0 <= p["j_col"] <= 5000,
-        "Critères du collecteur invalides. Vitesse de 0,2 à moins de 1 m/s et perte de 0 à 5 000 Pa/m.",
+        Finding(
+            "Critères du collecteur invalides. Vitesse de 0,2 à moins de 1 m/s et perte de 0 à 5 000 Pa/m.",
+            "vmax_col" if not 0.2 <= p["vmax_col"] < 1 else "j_col",
+        ),
     )
-    require(p["common_dp"] >= 0, "Pertes communes négatives.")
+    require(p["common_dp"] >= 0, Finding("Pertes communes négatives.", "common_dp"))
     issues = []
     warnings = []
     limits = []
     if p["usage"] == OTHER:
-        limits.append("Hors habitation/bureaux. Critères techniques de comparaison à confirmer au marché.")
+        limits.append(
+            Finding(
+                "Hors habitation/bureaux. Critères techniques de comparaison à confirmer au marché.",
+                "usage",
+                tip="Vérifier l’usage et les hypothèses du marché. Cette réserve reste affichée hors habitation et bureaux.",
+            )
+        )
     if not p["nodes"] or len(p["nodes"]) > 300:
         raise InputError("Prévoir entre 1 et 300 tronçons.")
     if not p["title"].strip():
-        limits.append("Nom d’affaire manquant.")
+        limits.append(Finding("Nom d’affaire manquant.", "title"))
     if not p["terminals_ok"]:
-        limits.append("Recensement des antennes et températures de puisage à confirmer.")
+        limits.append(
+            Finding(
+                "Recensement des antennes et températures de puisage à confirmer.",
+                "terminals_ok",
+                tip="Recenser les antennes dans Tronçons puis vérifier les températures de puisage avant de cocher cette case.",
+            )
+        )
     if p["generator"] is None:
-        limits.append("Perte de production inconnue. HMT complète indisponible.")
+        limits.append(Finding("Perte de production inconnue. HMT complète indisponible.", "generator"))
     if p["general_kv"] is None:
-        limits.append("Organe de réglage général du retour non documenté. HMT complète indisponible.")
+        limits.append(
+            Finding(
+                "Organe de réglage général du retour non documenté. HMT complète indisponible.",
+                "general_kv",
+                tip="Renseigner le Kv effectif au réglage retenu sur le retour commun.",
+            )
+        )
     for i, n in N.items():
         name = n["name"] + " — "
-        require(0 <= n["q"] <= 1e6, name + "débit de retour invalide.")
+        require(0 <= n["q"] <= 1e6, Finding(name + "débit de retour invalide.", "q", i))
         if n["q"]:
-            require(n["q"] >= 0.01, name + "débit trop faible pour cette plage de calcul.")
+            require(n["q"] >= 0.01, Finding(name + "débit trop faible pour cette plage de calcul.", "q", i))
         if verify and not ch[i]:
-            require(n["q"] > 0, name + "saisir le débit de retour en vérification.")
+            require(n["q"] > 0, Finding(name + "saisir le débit de retour en vérification.", "q", i))
         if ch[i] and n["valve"]["kind"] != MISSING:
             raise InputError(
-                name + "ce tronçon est devenu intermédiaire. Déplacer ou retirer sa vanne de fin de boucle."
+                Finding(
+                    name
+                    + "ce tronçon est devenu intermédiaire. Déplacer ou retirer sa vanne de fin de boucle.",
+                    "kind",
+                    i,
+                    i + "van",
+                )
             )
         for side in ("a", "r"):
             b = n[side]
-            require(0 < b["L"] <= 10000, name + "renseigner une longueur positive par sens (≤ 10 000 m).")
-            require(-50 <= b["ambient"] < target, name + "ambiance hors domaine de refroidissement.")
+            require(
+                0 < b["L"] <= 10000,
+                Finding(name + "renseigner une longueur positive par sens (≤ 10 000 m).", "L", i, i + side),
+            )
+            require(
+                -50 <= b["ambient"] < target,
+                Finding(name + "ambiance hors domaine de refroidissement.", "ambient", i, i + side),
+            )
             tag = name + ("aller" if side == "a" else "retour") + " — "
             if b["thermal"] == ISO_PHYS:
                 require(
                     0 <= b["insulation"] <= 500 and 0 < b["conductivity"] <= 2 and 0 < b["tube_k"] <= 1000,
-                    tag + "épaisseur ou conductivité invalide.",
+                    Finding(
+                        tag + "épaisseur ou conductivité invalide.",
+                        (
+                            "insulation"
+                            if not 0 <= b["insulation"] <= 500
+                            else ("conductivity" if not 0 < b["conductivity"] <= 2 else "tube_k")
+                        ),
+                        i,
+                        i + side,
+                    ),
                 )
             elif b["thermal"] == ISO_UL:
                 require(
-                    0 < b["ul_input"] <= 100, tag + "renseigner un Ul positif en W/(m.K) pour le tube isolé."
+                    0 < b["ul_input"] <= 100,
+                    Finding(
+                        tag + "renseigner un Ul positif en W/(m.K) pour le tube isolé.",
+                        "ul_input",
+                        i,
+                        i + side,
+                    ),
                 )
                 if b["size"] == AUTO:
-                    warnings.append(tag + "Ul imposé. Vérifier la valeur pour le diamètre retenu.")
+                    warnings.append(
+                        Finding(
+                            tag + "Ul imposé. Vérifier la valeur pour le diamètre retenu.",
+                            "ul_input",
+                            i,
+                            i + side,
+                        )
+                    )
             elif b["size"] == FREE:
-                require(b["de"] <= 400, tag + "classe limitée à 400 mm de diamètre extérieur.")
+                require(
+                    b["de"] <= 400,
+                    Finding(tag + "classe limitée à 400 mm de diamètre extérieur.", "de", i, i + side),
+                )
             for key, fit in b["fittings"].items():
                 require(
                     0 <= fit["coef"] <= 1e4 and (not fit["qty"] or fit["coef"] > 0),
-                    tag + FITTINGS[key][0] + " — renseigner un coefficient zêta positif adapté.",
+                    Finding(
+                        tag + FITTINGS[key][0] + " — renseigner un coefficient zêta positif adapté.",
+                        "coef",
+                        i,
+                        i + side + key,
+                    ),
                 )
             if fitting_count(b) and not b["fit_source"].strip():
                 limits.append(
-                    tag
-                    + "coefficients des raccords à confirmer pour le matériau, le diamètre et le trajet de l’eau."
+                    Finding(
+                        tag
+                        + "coefficients des raccords à confirmer pour le matériau, le diamètre et le trajet de l’eau.",
+                        "fit_source",
+                        i,
+                        i + side,
+                    )
                 )
             require(
                 0 <= b["roughness"] <= 1 and 0 <= b["zeta"] <= 1e4,
-                name + "rugosité ou coefficient singulier invalide.",
+                Finding(
+                    name + "rugosité ou coefficient singulier invalide.",
+                    "roughness" if not 0 <= b["roughness"] <= 1 else "zeta",
+                    i,
+                    i + side,
+                ),
             )
-            require(b["size"] != UNSET, name + "choisir à nouveau le tube après changement de matériau.")
+            require(
+                b["size"] != UNSET,
+                Finding(
+                    name + "choisir à nouveau le tube après changement de matériau.", "size", i, i + side
+                ),
+            )
             if verify:
-                require(b["size"] != AUTO, name + "fixer les deux tubes en vérification.")
+                require(
+                    b["size"] != AUTO,
+                    Finding(name + "fixer les deux tubes en vérification.", "size", i, i + side),
+                )
         for a in n["equipment"]:
             require(
                 a["count"] >= 1 and a["name"].strip(),
-                name + "préciser le nom et la quantité de l’accessoire.",
+                Finding(
+                    name + "préciser le nom et la quantité de l’accessoire.",
+                    "count" if a["count"] < 1 else "name",
+                    i,
+                    a["id"],
+                ),
             )
             tag = name + a["name"] + " — "
             if a["loss_mode"] == KV_MODE:
-                require(0.001 <= a["kv"] <= 100000, tag + "Kv invalide.")
+                require(0.001 <= a["kv"] <= 100000, Finding(tag + "Kv invalide.", "kv", i, a["id"]))
             else:
-                require(0 < a["kpa"] <= 1e6, tag + "saisir une perte unitaire positive en kPa.")
+                require(
+                    0 < a["kpa"] <= 1e6,
+                    Finding(tag + "saisir une perte unitaire positive en kPa.", "kpa", i, a["id"]),
+                )
                 if a["loss_mode"] == REF_MODE:
-                    require(0.01 <= a["q_ref"] <= 1e6, tag + "renseigner le débit de référence en l/h.")
+                    require(
+                        0.01 <= a["q_ref"] <= 1e6,
+                        Finding(tag + "renseigner le débit de référence en l/h.", "q_ref", i, a["id"]),
+                    )
                 else:
-                    warnings.append(tag + "perte fixe. Revérifier au débit de bouclage retenu.")
+                    warnings.append(
+                        Finding(
+                            tag + "perte fixe. Revérifier au débit de bouclage retenu.", "kpa", i, a["id"]
+                        )
+                    )
             if not a["source"].strip():
-                limits.append(tag + "source de la perte de charge à préciser.")
+                limits.append(Finding(tag + "source de la perte de charge à préciser.", "source", i, a["id"]))
     draw, w = inlet_draw(p, N, ch, order)
     warnings.extend(w)
     diam = {}
@@ -665,10 +839,26 @@ def compute(p):
                         for d in opts
                         if d[0] >= need and speed(draw[i]["draw"] * 3600, d[0]) <= n["vmax"] + EPS
                     ]
-                require(opts, n["name"] + " — aller hors gamme, revoir le réseau ou la série de tubes.")
+                require(
+                    opts,
+                    Finding(
+                        n["name"] + " — aller hors gamme, revoir le réseau ou la série de tubes.",
+                        "size",
+                        i,
+                        i + s,
+                    ),
+                )
             else:
                 if b["size"] == FREE:
-                    require(2 <= b["di"] < b["de"] <= 500, n["name"] + " — renseigner 2 ≤ Di < De ≤ 500 mm.")
+                    require(
+                        2 <= b["di"] < b["de"] <= 500,
+                        Finding(
+                            n["name"] + " — renseigner 2 ≤ Di < De ≤ 500 mm.",
+                            "di" if b["di"] < 2 else "de",
+                            i,
+                            i + s,
+                        ),
+                    )
                     opts = [(b["di"], b["de"])]
                 else:
                     opts = [options[b["size"]]]
@@ -681,7 +871,14 @@ def compute(p):
         index[k] += 1
         require(
             index[k] < len(candidates[k]),
-            N[i]["name"] + (" — aller" if s == "a" else " — retour") + " hors gamme. Revoir la conception.",
+            Finding(
+                N[i]["name"]
+                + (" — aller" if s == "a" else " — retour")
+                + " hors gamme. Revoir la conception.",
+                "size",
+                i,
+                i + s,
+            ),
         )
         diam[k] = candidates[k][index[k]]
 
@@ -753,7 +950,11 @@ def compute(p):
             q[j] *= f
     else:
         raise InputError(
-            "Températures ou diamètres non convergés après 150 passes. Revoir les débits imposés, les pertes et les gammes."
+            Finding(
+                "Températures ou diamètres non convergés après 150 passes. Revoir les débits imposés, les pertes et les gammes.",
+                "target",
+                tip="Contrôler le couple départ et température minimale, puis les débits imposés et les diamètres.",
+            )
         )
     total = math.fsum(q.values())
     roots = [i for i in order if not N[i]["parent"]]
@@ -769,46 +970,94 @@ def compute(p):
         leaf = not ch[i]
         collective = len(leaves[i]) > 1
         if n["q"] and not leaf and abs(n["q"] - Q[i]) > 0.01:
-            issues.append(msg + f"retour indiqué {n['q']:.2f} l/h, somme aval {Q[i]:.2f} l/h.")
+            issues.append(
+                Finding(msg + f"retour indiqué {n['q']:.2f} l/h, somme aval {Q[i]:.2f} l/h.", "q", i)
+            )
         if ch[i]:
             require(abs(math.fsum(Q[c] for c in ch[i]) - Q[i]) < 0.01, msg + "bilan de débit non fermé.")
         if back[i] < target - 1e-6:
-            issues.append(msg + f"point froid à {back[i]:.3f} °C, objectif {target:g} °C non atteint.")
+            issues.append(
+                Finding(
+                    msg + f"point froid à {back[i]:.3f} °C, objectif {target:g} °C non atteint.",
+                    "q",
+                    i,
+                    tip="Contrôler les débits terminaux et le calorifuge. Sur un collecteur, le débit saisi sert au contrôle.",
+                )
+            )
         if diam[i, "r"][0] > diam[i, "a"][0]:
-            issues.append(msg + "retour plus grand que l’aller. Revoir la conception (§ 5.4).")
+            issues.append(
+                Finding(
+                    msg + "retour plus grand que l’aller. Revoir la conception (§ 5.4).", "size", i, i + "r"
+                )
+            )
         if diam[i, "a"][0] < n["min_a"]:
-            issues.append(msg + "aller inférieur au diamètre minimal saisi.")
+            issues.append(Finding(msg + "aller inférieur au diamètre minimal saisi.", "size", i, i + "a"))
         if any(diam[i, "a"][0] < diam[c, "a"][0] for c in ch[i]):
-            warnings.append(msg + "diamètre aller inférieur à celui d’un tronçon aval.")
+            warnings.append(
+                Finding(msg + "diamètre aller inférieur à celui d’un tronçon aval.", "size", i, i + "a")
+            )
         parts = {}
         for s, side, t0, t1 in [("a", "Aller", entry[i], end[i]), ("r", "Retour", mix[i], back[i])]:
             b = n[s]
             di, de = diam[i, s]
             prefix = msg + side + " — "
             if di < MIN_D[b["mat"]] or (b["mat"] == PER and de < 16) or (b["mat"] == CU and de < 14):
-                issues.append(prefix + "diamètre inférieur au minimum pour le matériau.")
+                issues.append(
+                    Finding(prefix + "diamètre inférieur au minimum pour le matériau.", "size", i, i + s)
+                )
             if (b["thermal"] == ISO_PHYS and b["insulation"] <= 0) or u[i, s] > 0.0033 * de + 0.22 + EPS:
-                issues.append(prefix + "isolation absente ou Ul supérieur au plafond du § 4.2.")
+                issues.append(
+                    Finding(
+                        prefix + "isolation absente ou Ul supérieur au plafond du § 4.2.",
+                        (
+                            "ul_input"
+                            if b["thermal"] == ISO_UL
+                            else ("insulation" if b["thermal"] == ISO_PHYS else "thermal")
+                        ),
+                        i,
+                        i + s,
+                    )
+                )
             v = speed(Q[i], di)
             vp = speed(draw[i]["draw"] * 3600, di) if s == "a" and draw[i]["draw"] else None
             if s == "a" and max(v, vp or 0) > n["vmax"] + EPS:
-                issues.append(prefix + "vitesse supérieure au critère de projet.")
+                issues.append(Finding(prefix + "vitesse supérieure au critère de projet.", "size", i, i + s))
             if s == "r":
                 if not collective and v < 0.2 - EPS:
-                    issues.append(prefix + "vitesse inférieure à 0,20 m/s.")
+                    issues.append(Finding(prefix + "vitesse inférieure à 0,20 m/s.", "size", i, i + s))
                 if not collective and v > 0.50 + EPS:
-                    warnings.append(prefix + "dépassement du conseil de 0,50 m/s.")
+                    warnings.append(Finding(prefix + "dépassement du conseil de 0,50 m/s.", "size", i, i + s))
                 if collective and (v >= 1 or v > p["vmax_col"] + EPS):
-                    issues.append(prefix + "collecteur au-dessus du critère de vitesse retenu.")
+                    issues.append(
+                        Finding(
+                            prefix + "collecteur au-dessus du critère de vitesse retenu.", "size", i, i + s
+                        )
+                    )
                 if collective and v < 0.20:
                     warnings.append(
-                        prefix + "faible vitesse dans le collecteur. Contrôler les conditions d’exploitation."
+                        Finding(
+                            prefix
+                            + "faible vitesse dans le collecteur. Contrôler les conditions d’exploitation.",
+                            "size",
+                            i,
+                            i + s,
+                        )
                     )
             lin, reynold = friction(Q[i], di, b["L"], b["roughness"], nu_water((t0 + t1) / 2))
             if s == "r" and collective and p["j_col"] and lin * 1000 / b["L"] > p["j_col"] + EPS:
-                issues.append(prefix + "perte linéique supérieure au critère retenu.")
+                issues.append(
+                    Finding(prefix + "perte linéique supérieure au critère retenu.", "size", i, i + s)
+                )
             if 2300 <= reynold < 4000:
-                warnings.append(prefix + "régime de transition, incertitude sur le frottement.")
+                warnings.append(
+                    Finding(
+                        prefix + "régime de transition, incertitude sur le frottement.",
+                        "size",
+                        i,
+                        i + s,
+                        tip=f"Reynolds {reynold:.0f} en circulation. Vérifier le diamètre intérieur, le débit et la rugosité. Ce conseil signale une incertitude sur le frottement.",
+                    )
+                )
             margin = 0.0 if b["skip_margin"] else lin * p["margin"] / 100
             fit_loss = fitting_zeta(b) * v**2 / 2
             extra = margin + fit_loss + b["zeta"] * v**2 / 2
@@ -847,34 +1096,65 @@ def compute(p):
         )
         for t in n["ends"]:
             require(
-                t["length"] > 0 and t["diameter"] > 0 and 0 < t["temp"] <= start, msg + "antenne invalide."
+                t["length"] > 0 and t["diameter"] > 0 and 0 < t["temp"] <= start,
+                Finding(
+                    msg + "antenne invalide.",
+                    "length" if t["length"] <= 0 else ("diameter" if t["diameter"] <= 0 else "temp"),
+                    i,
+                    t["id"],
+                ),
             )
             vol = math.pi * t["diameter"] ** 2 * t["length"] / 4000
             upstream = sum(math.pi * diam[k, "a"][0] ** 2 * N[k]["a"]["L"] / 4000 for k in paths[i])
             tag = msg + t["name"] + " — "
             if t["length"] > 8:
-                issues.append(tag + "antenne supérieure à 8 m (§ 4.3).")
+                issues.append(Finding(tag + "antenne supérieure à 8 m (§ 4.3).", "length", i, t["id"]))
             if vol > 3 + EPS:
-                issues.append(tag + "tube final supérieur à 3 l (critère de projet, art. 36 selon champ).")
+                issues.append(
+                    Finding(
+                        tag + "tube final supérieur à 3 l (critère de projet, art. 36 selon champ).",
+                        "diameter",
+                        i,
+                        t["id"],
+                        "Contrôler le diamètre intérieur et la longueur de cette antenne.",
+                    )
+                )
             if t["temp"] > (50 if t["toilet"] else 60):
-                issues.append(tag + "température de puisage supérieure au seuil retenu.")
+                issues.append(
+                    Finding(tag + "température de puisage supérieure au seuil retenu.", "temp", i, t["id"])
+                )
             endings.append(dict(node=n["name"], **t, volume=vol, full=vol + upstream))
     residual = abs(loss_total - C * total * (start - final))
     require(residual <= max(1e-6, 0.001 * loss_total), "Échec du bilan énergétique.")
     if not endings and p["terminals_ok"]:
-        limits.append("Aucune antenne renseignée. Vérification des puisages non effectuée.")
-    if (
-        any(
-            not n[s]["skip_margin"]
-            and (n[s]["zeta"] or fitting_count(n[s]) or any(e["side"] == label for e in n["equipment"]))
-            for n in N.values()
-            for s, label in zip(("a", "r"), SIDES)
+        limits.append(
+            Finding(
+                "Aucune antenne renseignée. Vérification des puisages non effectuée.",
+                "add_end",
+                tip="Choisir le tronçon porteur puis ajouter les antennes présentes sur le plan.",
+            )
         )
-        and p["margin"]
-    ):
-        warnings.append(
-            "Singularités détaillées et majoration cumulées. Vérifier l’absence de double compte."
-        )
+    if p["margin"]:
+        for node in N.values():
+            for side_key, side_name in zip(("a", "r"), SIDES):
+                tube = node[side_key]
+                if not tube["skip_margin"] and (
+                    tube["zeta"]
+                    or fitting_count(tube)
+                    or any(e["side"] == side_name for e in node["equipment"])
+                ):
+                    warnings.append(
+                        Finding(
+                            node["name"]
+                            + " — "
+                            + side_name
+                            + " — Singularités détaillées et majoration cumulées. Vérifier l’absence de double compte.",
+                            "skip_margin",
+                            node["id"],
+                            node["id"] + side_key,
+                            "Vérifier les pertes déjà détaillées. Exclure la majoration de ce tube uniquement si elle couvre les mêmes singularités. Le taux global est réglé dans les critères du bureau d’études.",
+                        )
+                    )
     # Chaque perte commune figure une seule fois dans chaque chemin traversé.
     circuits = []
     has_valves = True
@@ -886,25 +1166,60 @@ def compute(p):
         network = math.fsum(dp[i] for i in paths[j])
         kval = 0.3 if kind == TA else v["kv"]
         if kind == MISSING:
-            limits.append(msg + "organe de boucle non défini. Seule la perte réseau est disponible.")
+            limits.append(
+                Finding(
+                    msg + "organe de boucle non défini. Seule la perte réseau est disponible.",
+                    "kind",
+                    j,
+                    j + "van",
+                )
+            )
             has_valves = False
             kval = None
         else:
-            require(0.001 <= kval <= 100000, msg + "renseigner un Kv strictement positif.")
+            require(
+                0.001 <= kval <= 100000,
+                Finding(msg + "renseigner un Kv strictement positif.", "kv", j, j + "van"),
+            )
             if kind != TA and not (v["source"].strip() and v["name"].strip()):
-                limits.append(msg + "référence ou source de vanne manquante.")
-            if kind in (THERM, TA):
-                require(0 < v["setting"] < start, msg + "consigne de vanne incompatible avec le départ.")
-                if kind == TA:
-                    require(35 <= v["setting"] <= 80, msg + "consigne hors plage IMI.")
                 limits.append(
-                    msg
-                    + "thermostatique au point déclaré uniquement. Vérifier la modulation et le passage sur la notice."
+                    Finding(
+                        msg + "référence ou source de vanne manquante.",
+                        "name" if not v["name"].strip() else "source",
+                        j,
+                        j + "van",
+                        "Indiquer la référence exacte et la source de la caractéristique de la vanne.",
+                    )
+                )
+            if kind in (THERM, TA):
+                require(
+                    0 < v["setting"] < start,
+                    Finding(msg + "consigne de vanne incompatible avec le départ.", "setting", j, j + "van"),
+                )
+                if kind == TA:
+                    require(
+                        35 <= v["setting"] <= 80,
+                        Finding(msg + "consigne hors plage IMI.", "setting", j, j + "van"),
+                    )
+                limits.append(
+                    Finding(
+                        msg
+                        + "thermostatique au point déclaré uniquement. Vérifier la modulation et le passage sur la notice.",
+                        "setting",
+                        j,
+                        j + "van",
+                        "Vérifier la modulation sur la notice du fabricant pour la consigne saisie.",
+                    )
                 )
                 if abs(back[j] - v["setting"]) > 0.5:
                     warnings.append(
-                        msg
-                        + "retour à la vanne éloigné de sa consigne de plus de 0,5 K. Kv effectif à vérifier."
+                        Finding(
+                            msg
+                            + "retour à la vanne éloigné de sa consigne de plus de 0,5 K. Kv effectif à vérifier.",
+                            "setting" if kind == TA else "kv",
+                            j,
+                            j + "van",
+                        )
                     )
         minimum = kv_loss(q[j], kval) if kval else 0.0
         circuits.append(
@@ -931,11 +1246,13 @@ def compute(p):
         if not has_valves:
             continue
         avail = base - row["network"]
-        require(avail > 0, msg + "perte de réglage sous la résolution numérique.")
+        require(
+            avail > 0, Finding(msg + "perte de réglage sous la résolution numérique.", "kind", j, j + "van")
+        )
         row["available"] = avail
         row["kv"] = row["q"] / 1000 * math.sqrt(100 / avail)
         if v["kind"] == STAT:
-            require(v["passage"] >= 0, msg + "ouverture minimale négative.")
+            require(v["passage"] >= 0, Finding(msg + "ouverture minimale négative.", "passage", j, j + "van"))
             if (
                 not v["turns"].strip()
                 or v["passage"] <= 0
@@ -943,19 +1260,41 @@ def compute(p):
                 or not v["name"].strip()
             ):
                 limits.append(
-                    msg + "tours indisponibles. Fournir courbe Kv, source et seuil de passage de 1 mm."
+                    Finding(
+                        msg + "tours indisponibles. Fournir courbe Kv, source et seuil de passage de 1 mm.",
+                        valve_field(v),
+                        j,
+                        j + "van",
+                        "Compléter la courbe tours et Kv, la source et le seuil documenté pour un passage de 1 mm.",
+                    )
                 )
             else:
-                pts = curve(v["turns"])
-                require(pts[-1][1] <= v["kv"] + EPS, msg + "courbe supérieure au Kvs.")
+                pts = curve_checked(v["turns"], j)
+                require(
+                    pts[-1][1] <= v["kv"] + EPS,
+                    Finding(msg + "courbe supérieure au Kvs.", "turns", j, j + "van"),
+                )
                 turns = interp(row["kv"], [(y, x) for x, y in pts])
                 if turns is None or turns < v["passage"] - EPS:
-                    issues.append(msg + "réglage hors plage documentée ou passage inférieur au minimum.")
+                    issues.append(
+                        Finding(
+                            msg + "réglage hors plage documentée ou passage inférieur au minimum.",
+                            "turns",
+                            j,
+                            j + "van",
+                            "Vérifier la plage de la courbe et l’ouverture minimale documentée.",
+                        )
+                    )
                 else:
                     row["turns"] = turns
         elif avail > row["minimum"] + 0.01:
             warnings.append(
-                msg + "pression excédentaire sur thermostatique. Vérifier le point de fonctionnement."
+                Finding(
+                    msg + "pression excédentaire sur thermostatique. Vérifier le point de fonctionnement.",
+                    "setting" if v["kind"] == TA else "kv",
+                    j,
+                    j + "van",
+                )
             )
     general = kv_loss(total, p["general_kv"]) if p["general_kv"] else None
     h = (
@@ -965,15 +1304,28 @@ def compute(p):
     )
     hp = None
     if not p["pump_curve"].strip():
-        warnings.append("Courbe de pompe absente. La hauteur disponible reste à vérifier.")
+        warnings.append(
+            Finding(
+                "Courbe de pompe absente. La hauteur disponible reste à vérifier.",
+                "pump_curve",
+                tip="Renseigner au moins deux points de la courbe au réglage choisi. Sur chaque ligne, saisir le débit en l/h puis la hauteur en mCE, séparés par un point-virgule.",
+            )
+        )
     if p["pump_curve"].strip():
-        hp = interp(total, curve(p["pump_curve"], True))
+        hp = interp(total, curve_checked(p["pump_curve"]))
         if hp is None:
-            issues.append("Débit demandé hors de la courbe fournie. Aucune extrapolation.")
+            issues.append(
+                Finding("Débit demandé hors de la courbe fournie. Aucune extrapolation.", "pump_curve")
+            )
         elif h is not None and hp + EPS < h:
-            issues.append("Hauteur disponible de la pompe inférieure à la hauteur requise au débit visé.")
+            issues.append(
+                Finding(
+                    "Hauteur disponible de la pompe inférieure à la hauteur requise au débit visé.",
+                    "pump_curve",
+                )
+            )
     if p["target"] - back[cold] > 1e-6:
-        limits.append("Consigne thermique non satisfaite avec les valeurs imposées.")
+        limits.append(Finding("Consigne thermique non satisfaite avec les valeurs imposées.", "target"))
     return dict(
         rows=result,
         branches=circuits,
@@ -2254,6 +2606,69 @@ def diagnostics(p):
     return data
 
 
+# Navigation à usage unique après le rendu des champs. Aucune valeur de
+# l'étude n'est passée au JavaScript. Le seul sélecteur dynamique est un jeton interne.
+NAV_JS = r"""
+export default function({data,parentElement}) {
+  const selector=".st-key-"+data.anchor;
+  const doc=parentElement.ownerDocument || document;
+  let timer=0, stop=false, attempts=0, lastAction=0;
+  const visible=e=>e && e.getClientRects().length && getComputedStyle(e).visibility!=='hidden';
+  function retry(delay=70){
+    if (!stop && ++attempts<=70) timer=setTimeout(run,delay);
+  }
+  function run(){
+    if (stop) return;
+    const mark=doc.querySelector(selector);
+    if (!mark) return retry();
+    const side=doc.querySelector('[data-testid="stSidebar"]');
+    const onSide=mark.closest('[data-testid="stSidebar"]');
+    const closed=!side || side.dataset.collapsed==="true" || side.getAttribute("aria-expanded")==="false" || side.getBoundingClientRect().right<=1;
+    const open=doc.querySelector('[data-testid="stExpandSidebarButton"],[data-testid="stSidebarCollapsedControl"] button,[data-testid="collapsedControl"] button');
+    const hide=doc.querySelector('[data-testid="stSidebarCollapseButton"] button,button[data-testid="stSidebarCollapseButton"]');
+    const main=doc.querySelector('[data-testid="stMain"]');
+    const overlay=side && main && (main.getBoundingClientRect().left < side.getBoundingClientRect().right-30);
+    if(onSide && closed){
+       if (open && visible(open) && !lastAction){lastAction=1;open.click();return retry(340)}
+       return retry(90);
+    }
+    if(!onSide && !closed && overlay && hide && !lastAction){
+       lastAction=1;hide.click();return retry(350);
+    }
+    const panel=mark.closest('[role="tabpanel"],[data-testid="stTabPanel"]');
+    if(panel){
+       const tabs=panel.closest('[data-testid="stTabs"]');
+       const index=Array.from(tabs.querySelectorAll('[data-testid="stTabPanel"]')).indexOf(panel);
+       const tab=tabs.querySelectorAll('[role="tab"]')[index];
+       if(tab && tab.getAttribute("aria-selected")!=="true"){
+          tab.click(); return retry(120);
+       }
+    }
+    const box=mark.closest("details:not([open])");
+    if(box){box.querySelector("summary")?.click();return retry(480)}
+    if(!visible(mark))return retry();
+    const control=mark.querySelector('input:not([type="hidden"]),textarea,select,[role="combobox"],button');
+    if(!control && !data.back)return retry();
+    if(data.back){
+       const exp=mark.querySelector("details:not([open])");
+       if(exp){exp.querySelector("summary")?.click();return retry(480)}
+    }
+    function position(){
+       if(stop||!mark.isConnected)return;
+       const place=(!data.back && mark.getBoundingClientRect().height>window.innerHeight-110)?
+             (control.closest('[data-testid="stCheckbox"]')||control):mark;
+       place.scrollIntoView({block:data.back?'start':'center',inline:'nearest',behavior:'instant'});
+    }
+    position();
+    if(!data.back && !control.disabled) control.focus({preventScroll:true});
+    timer=setTimeout(position,260);
+  }
+  timer=setTimeout(run,100);
+  return ()=>{stop=true;clearTimeout(timer)};
+}
+"""
+
+
 def main():
     import streamlit as st
 
@@ -2268,6 +2683,13 @@ def main():
     [data-testid=stMetric]{padding:10px 13px;border:1px solid #91a1ac55;border-radius:10px}
     [data-testid=stMetricValue]{font-size:1.5rem}
     .stButton button[kind=primary],.stDownloadButton button[kind=primary]{background:#b5132b;border-color:#b5132b}
+    .st-key-note_list button[data-testid="stBaseButton-tertiary"], .st-key-note_list button[kind=tertiary] {justify-content:space-between;text-align:left;width:100%;height:auto;min-height:42px;padding:8px 12px;border:1px solid #91a1ac55;border-radius:8px}
+    .st-key-note_list button > div,.st-key-note_list button > div > span{width:100%;justify-content:space-between}
+    .st-key-note_list button p{text-align:left;overflow-wrap:anywhere;white-space:normal}
+    .st-key-note_list button:hover{background:#00848512;border-color:#138382}
+    .st-key-note_list button:focus-visible {outline:2px solid #008485}
+    [class*="st-key-notice_target_"]{background:#0084850c;border-radius:10px;box-shadow:0 0 0 3px #008485;scroll-margin-block:85px}
+    .st-key-note_list{scroll-margin-block-start:78px}
     </style>""",
         unsafe_allow_html=True,
     )
@@ -2292,7 +2714,75 @@ def main():
     def k(s):
         return prefix + s
 
-    def field(obj, key, label, scope="p", options=None, kind="", step=None, help=None, show=str):
+    # Les clics ne modifient que l'interface, jamais les hypothèses de l'étude.
+    def go_to(label, field, node, scope, hint):
+        if node:
+            if node not in {n["id"] for n in state.study["nodes"]}:
+                return
+            state.selection = node
+            state[state.generation + "-node"] = node
+        state.return_point = (state.generation, state.selection, scope, field)
+        state.jump_request = dict(field=field, node=node, scope=scope, hint=hint, label=label, token=uid())
+
+    def back_to_notes():
+        state.pop("return_point", None)
+        state.jump_request = dict(field="back", token=uid())
+
+    jump = state.pop("jump_request", {})
+    going_back = jump.get("field") == "back"
+    target_key = "notice_target_" + jump.get("token", "idle")
+
+    def message_link(item, category, index):
+        if not isinstance(item, Finding) or not item.field:
+            st.text(category + " • " + str(item))
+            return
+        text = category + " • " + str(item)
+        safe = re.sub(r"([\\`*_{}\[\]()<>#!|~$])", r"\\\1", text)
+        st.button(
+            safe,
+            key=k("finding_" + str(index)),
+            type="tertiary",
+            width="stretch",
+            icon=":material/arrow_forward:",
+            icon_position="right",
+            help="Accéder au champ à vérifier",
+            on_click=go_to,
+            args=(str(item), item.field, item.node, item.scope, item.tip),
+        )
+
+    @contextmanager
+    def focus_zone(scope, field_name):
+        if (scope, field_name) != (jump.get("scope"), jump.get("field")):
+            yield
+            if state.get("return_point") == (state.generation, state.selection, scope, field_name):
+                st.button(
+                    "Retour aux remarques",
+                    icon=":material/arrow_upward:",
+                    key=k("back_notes"),
+                    type="tertiary",
+                    on_click=back_to_notes,
+                )
+            return
+        with st.container(key=target_key, border=True):
+            st.caption("À vérifier")
+            if jump["hint"]:
+                st.caption(jump["hint"])
+            else:
+                st.text(jump["label"])
+            yield
+            st.button(
+                "Retour aux remarques",
+                icon=":material/arrow_upward:",
+                key=k("back_notes"),
+                type="tertiary",
+                on_click=back_to_notes,
+            )
+
+    def field(obj, key, label, scope="p", **kw):
+        with focus_zone(scope, key):
+            widget(obj, key, label, scope, **kw)
+
+    def widget(obj, key, label, scope="p", options=None, kind="", step=None, help=None, show=str):
         keyw = k(scope + "-" + key)
 
         def save():
@@ -2461,7 +2951,10 @@ def main():
     try:
         d = compute(p)
     except (InputError, ArithmeticError) as err:
-        st.error("Calcul suspendu. " + str(err))
+        with st.container(key="note_list"):
+            st.error("Calcul suspendu. " + str(err))
+            if err.args and isinstance(err.args[0], Finding):
+                message_link(err.args[0], "Corriger", "suspended")
     if d:
         for box, (label, val) in zip(
             st.columns(5),
@@ -2479,7 +2972,8 @@ def main():
             box.metric(label, val)
         summary = f"{verdict(d)}  ·  {len(d['issues'])} écart(s), {len(d['limits'])} réserve(s), {len(d['warnings'])} conseil(s)"
         if d["issues"]:
-            st.error(summary + " — " + d["issues"][0])
+            st.error(summary)
+            message_link(d["issues"][0], "Premier écart", "first")
         elif d["limits"]:
             st.warning(summary)
         else:
@@ -2487,13 +2981,17 @@ def main():
         st.caption(
             f"Point froid au retour de {d['point']}   /   Chemin déterminant vers {d['critical']}   /   {d['iterations']} passe(s)   /   Étude {d['reference']}"
         )
-        with st.expander("Écarts, réserves et conseils", expanded=False):
-            for key, tag in [("issues", "Écart"), ("limits", "Réserve"), ("warnings", "Conseil")]:
-                for item in d[key]:
-                    st.text(tag + " • " + item)
-            st.caption(
-                "Avant tout réglage ou commande, lever les écarts et réserves et valider les hypothèses du projet."
-            )
+        with st.container(key="note_list"):
+            with st.expander("Écarts, réserves et conseils", expanded=False):
+                st.caption(
+                    "Cliquer sur une remarque pour ouvrir la donnée concernée. Aucun réglage ne sera modifié automatiquement."
+                )
+                for group, tag in [("issues", "Écart"), ("limits", "Réserve"), ("warnings", "Conseil")]:
+                    for index, item in enumerate(d[group]):
+                        message_link(item, tag, group + str(index))
+                st.caption(
+                    "Avant tout réglage ou commande, lever les écarts et réserves et valider les hypothèses du projet."
+                )
     filename = (
         "HydroECS_" + re.sub(r"[^a-zA-Z0-9_-]", "_", p["number"] or "etude")[:40] + "_" + fingerprint(p)
     )
@@ -2876,9 +3374,10 @@ def main():
                 if st.button("Retirer cette antenne", key=k(j + "del")):
                     n["ends"].remove(t)
                     refresh()
-            if st.button("Ajouter une antenne", key=k(i + "end"), disabled=len(n["ends"]) >= 300):
-                n["ends"].append(terminal())
-                refresh()
+            with focus_zone("p", "add_end"):
+                if st.button("Ajouter une antenne", key=k(i + "end"), disabled=len(n["ends"]) >= 300):
+                    n["ends"].append(terminal())
+                    refresh()
         with st.expander("Dupliquer ou supprimer le tronçon sélectionné"):
             st.caption(
                 "La duplication reprend les données locales en parallèle, sans descendants. Une suppression emporte les accessoires et antennes de cette ligne."
@@ -3016,6 +3515,15 @@ def main():
         )
         st.markdown(
             "[Guide Cegibat](https://cegibat.grdf.fr/sites/default/files/assets/GUIDE%20bouclage-Fev%202021-FF.pdf)  •  [Notice IMI](https://cdn.tessa.imihy.eimed-project.de/608048/TA-Therm_ZERO_FR_low.pdf)  •  [Arrêté du 23 juin 1978](https://www.legifrance.gouv.fr/loda/id/LEGITEXT000006074117)"
+        )
+
+    if jump:
+        locate = st.components.v2.component(
+            "rihet_navigate", html='<span aria-hidden="true"></span>', js=NAV_JS
+        )
+        locate(
+            data=dict(anchor="note_list" if going_back else target_key, back=going_back),
+            key="rihet_navigate_" + jump["token"],
         )
 
 
