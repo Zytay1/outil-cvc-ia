@@ -16,7 +16,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.5.1"
+VERSION = "2.7.0"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -59,7 +59,13 @@ APPS = {
 }
 STAT, THERM, TA = "Statique", "Thermostatique", "IMI TA-Therm ZERO DN 15/20"
 MISSING = "Non renseigné"
-SIDES = ("Aller", "Retour")
+SIDES = ("Aller", "Retour")  # valeurs internes des accessoires des études archivées
+PIPE_LABEL = {"a": "Aller ECS", "r": "Retour BECS"}
+PIPE_HELP = {
+    "a": "Longueur réelle du tuyau d’eau chaude vers les points de puisage. Mesurer ce tronçon une fois, sans le retour.",
+    "r": "Longueur réelle du tuyau de bouclage ramenant l’eau vers la production. Elle peut différer de l’aller.",
+}
+COLLECTOR_RETURN_LIMIT = 1.0  # borne exclue, NF DTU 60.11 P1-2 § 5.4.6
 EPS = 1e-8
 C = 4180 / 3600  # Wh/(l.K) pour rho = 1 000 kg/m³
 G = 9.81  # kPa/mCE
@@ -260,6 +266,141 @@ STATIC_DATA = {
 }
 
 
+# Références sanitaires documentées. Les générations hydrauliques restent distinctes.
+TA_REFS = dict(zip(THERMS, ("52 820-015", "52 820-020")))
+THERM_DATA = {}
+CHARTS = {}
+IMI_STEPS = (
+    (None, .136, .533, .599, 1.19, 1.89, 2.62),
+    (.091, .226, .781, 1.03, 2.09, 3.40, 4.10),
+    (.134, .347, 1.22, 2.13, 3.36, 4.74, 6.76),
+    (.264, .618, 1.95, 3.64, 5.22, 6.25, 11.4),
+    (.461, .931, 2.71, 5.26, 7.77, 9.16, 15.8),
+    (.799, 1.46, 3.71, 6.65, 9.82, 12.8, 21.5),
+    (1.22, 2.07, 4.51, 7.79, 11.9, 16.2, 27.0),
+    (1.36, 2.56, 5.39, 8.59, 14.2, 19.3, 32.3),
+)
+ZERO_URL = "https://cdn.tessa.imihy.eimed-project.de/627049/STAD_ZERO_FR_low.pdf"
+C_URL = "https://www.domomat.com/oventrop-aquastromc-fichetechnique-domomat.pdf"
+VT_URL = "https://www.sanitaire-distribution.fr/bibl/fiches_techniques_ensemble/ds084915.pdf"
+PLUS_URL = "https://aredis-robinetterie.com/wp-content/uploads/2020/04/01070-VANNE-DEQUILIBRAGE-OVENTROP-ECS-AQUASTROM-T-PLUS-FF.pdf"
+
+
+def load_valves():
+    for series, code in (("STAD ZERO", "52 853-2"), ("STAD PN25 F sans vidange", "52 851-0"),
+                         ("STAD PN25 F avec vidange", "52 851-6"), ("STADA PN25 M avec vidange", "52 852-6")):
+        for i, dn in enumerate((10, 15, 20, 25, 32, 40, 50)):
+            model = f"IMI TA {series} · DN{dn}"
+            col = [row[i] for row in IMI_STEPS if row[i] is not None]
+            STATIC_DATA[model] = (code + str(dn), "IMI " + series + " • valeurs Kv p. 3",
+                                  .5 if i else 1., col, col[-1])
+            SOURCES[model] = ZERO_URL if "ZERO" in series else IMI_URL + "STAD_PN25_FR_low.pdf"
+            STADS.append(model)
+    for dn in (15, 20):
+        for suffix, code in (("sans thermomètre", "1"), ("prise de pression", "8")):
+            model = f"IMI TA-Therm ZERO {suffix} · DN{dn}"
+            TA_REFS[model] = "52 820-" + code + str(dn)
+            SOURCES[model] = SOURCES[TA]
+            THERMS.append(model)
+    # Aquastrom C, édition 2020, p. 3. Ne pas utiliser la courbe de la C II.
+    for i, (dn, lo, hi) in enumerate(((15, 1., 6.5), (20, 1.5, 6.5), (25, 1.5, 7.), (32, 1., 8.))):
+        for label, code in (("M",4207104), ("M prélèvement",4207504), ("F",4208104),
+                            ("F prélèvement",4208504), ("F de base",4208152)):
+            model = f"Oventrop Aquastrom C {label} · DN{dn}"
+            CHARTS[model] = (lo, hi)
+            STATIC_DATA[model] = (str(code + 2*i), "Oventrop Aquastrom C • 2020 p. 3 • saisie sur abaque", lo, [], 0.)
+            SOURCES[model] = C_URL
+    for series, url, female, male, press, sizes in (
+        ("VT", VT_URL, 4205704, 4206704, 4205752, (15, 20)),
+        ("T plus", PLUS_URL, 4205504, 4206504, 4205552, (15, 20, 25)),
+    ):
+        for i, dn in enumerate(sizes):
+            versions = [("F", female+2*i), ("M", male+2*i)]
+            if series == "T plus":
+                versions.extend([("F sans accessoires",4205604+2*i), ("M sans accessoires",4206604+2*i)])
+            versions.extend((f"à sertir Ø{od}", press+j) for j, (d, od) in
+                            enumerate(((15,15),(15,18),(20,22),(25,28))) if d == dn)
+            if series == "VT":
+                residual = ((.035,.045,.058,.069,.081,.098), (.100,.140,.180,.220,.260,.300))[i]
+                offset = ((.035,.071,.104,.136,.165,.193), (.100,.151,.201,.250,.299,.347))[i]
+                # Sur la position 1 les deux points publiés coïncident.
+                points = [(f"Position {j+1} · résiduel" + (" et écart P de 2 K" if not j else ""), v)
+                          for j,v in enumerate(residual)]
+                points.extend((f"Position {j+1} · écart P de 2 K", v) for j,v in enumerate(offset) if j)
+                default, tmin = residual[-1], 50.
+            else:
+                ref = f"Position {i+2},0 · "
+                default, offset, hot, cold = ((.11,.31,.23,.66), (.31,.44,.50,.87), (.42,.60,.65,1.10))[i]
+                points = [(ref+"résiduel",default), (ref+"écart P de 2 K",offset)]
+                tmin = 40.
+            for label, code in versions:
+                model = f"Oventrop Aquastrom {series} {label} · DN{dn}"
+                special = ([("Eau à 40 °C", (.47,.55)[i])] if series == "VT" else
+                           [(ref+"désinfection",hot), (ref+"eau à 40 °C",cold)])
+                THERM_DATA[model] = dict(article=str(code), source="Oventrop Aquastrom "+series,
+                                         points=dict((kv, name) for name,kv in points), other=special,
+                                         default=default, tmin=tmin)
+                SOURCES[model] = url
+                THERMS.append(model)
+
+
+load_valves()
+CATALOG = tuple(STATIC_DATA) + tuple(THERMS)
+
+
+def article_no(model):
+    if model in STATIC_DATA:
+        return STATIC_DATA[model][0]
+    return TA_REFS[model] if model in TA_REFS else THERM_DATA[model]["article"]
+
+
+def catalogue_rows(model, rate):
+    """Données publiées uniquement. Le modèle eau du moteur emploie Q en l/h."""
+    require(math.isfinite(rate) and 0 < rate <= 1e7, "Débit de consultation hors domaine.")
+    if model in CHARTS:
+        lo, hi = CHARTS[model]
+        points = [(f"Abaque p. 3 · {fmt(lo,1)} à {fmt(hi,1)}", None)]
+    elif model in STATIC_DATA:
+        points = [(fmt(t,1)+" tr", kv) for t, kv in curve(valve(model)["turns"])]
+        if model == OV:
+            points = [("0,5 tr · hors plage conseillée", .05)] + points + [("7,0 tr · hors plage conseillée", 2.63)]
+    elif model in TA_REFS:
+        points = [("À la consigne", .30), ("Pleine ouverture · Kvs", 1.10)]
+    else:
+        db = THERM_DATA[model]
+        points = [(name, kv) for kv,name in db["points"].items()] + db["other"]
+    return [{"Réglage ou régime": label, "Kv (m³/h)": kv,
+             "Δp (kPa)": kv_loss(rate, kv) if kv else None} for label, kv in points]
+
+
+def valve_export(rate):
+    stream = io.StringIO()
+    out = csv.writer(stream, delimiter=";")
+    out.writerow(["Modèle", "Article", "Réglage ou régime", "Kv (m³/h)", "Débit (l/h)", "Δp (kPa)", "Fiche PDF"])
+    for model in CATALOG:
+        for row in catalogue_rows(model, rate):
+            name, kv, dp = row.values()
+            out.writerow([model, article_no(model), name, fmt(kv,3) if kv else "",
+                          fmt(rate,4), fmt(dp,8) if dp is not None else "", SOURCES[model]])
+    return stream.getvalue().encode("utf-8-sig")
+
+
+def one_loop(p):
+    parents = {n["parent"] for n in p["nodes"]}
+    return sum(n["id"] not in parents for n in p["nodes"]) == 1
+
+
+def single_return(p):
+    return p["single_return"] and one_loop(p)
+
+
+def blank_project():
+    p = project()
+    p.update(single_return=True)
+    p["nodes"][0]["name"] = "Boucle 1"
+    return p
+
+
 def valve(model=MISSING):
     v = dict(
         kind=MISSING, name="", source="", kv=0.0, turns="", passage=0.0, setting=55.0, preset="", proof="",
@@ -277,8 +418,12 @@ def valve(model=MISSING):
             turns=data,
             passage=1.0 if model == OV else 0.0,
         )
-    elif model in THERMS:
-        article = ("52 820-015", "52 820-020")[THERMS.index(model)]
+    elif model in THERM_DATA:
+        db = THERM_DATA[model]
+        v.update(kind=THERM, preset=model, name=model+" • "+db["article"],
+                 source=db["source"], kv=db["default"], setting=57.)
+    elif model in TA_REFS:
+        article = TA_REFS[model]
         v.update(
             kind=TA, preset=model, name=f"{model} • {article}", source="IMI TA-Therm ZERO p. 2 et 6", kv=0.30
         )
@@ -303,6 +448,11 @@ def check_valve(v, common=False):
         require(v["preset"] in STATIC_DATA or v["preset"] in THERMS, "Référence de vanne inconnue.")
         fixed = valve(v["preset"])
         for key in ("kind", "name", "source", "kv", "turns", "passage"):
+            if v["preset"] in CHARTS and key in ("kv", "turns", "passage"):
+                continue
+            if key == "kv" and v["preset"] in THERM_DATA:
+                require(v[key] in THERM_DATA[v["preset"]]["points"], "Régime hors fiche constructeur.")
+                continue
             if key == "passage" and v["preset"] in STADS:
                 continue
             require(v[key] == fixed[key], "Données constructeur modifiées. Utiliser une vanne personnalisée.")
@@ -314,7 +464,9 @@ def valve_label(v):
 
 def valve_source(v):
     src = "IMI TA-Therm ZERO p. 2" if v["kind"] == TA else v["source"].strip()
-    if v["preset"] in STADS and v["proof"].strip():
+    if v["preset"] in THERM_DATA:
+        src += " • " + THERM_DATA[v["preset"]]["points"][v["kv"]]
+    if (v["preset"] in STADS or v["preset"] in CHARTS) and v["proof"].strip():
         src += " • 1 mm : " + v["proof"].strip()
     return src or "—"
 
@@ -407,6 +559,8 @@ def common_losses(p, total, limits, warnings):
                     tip="Documenter le raccordement ou indiquer la perte constructeur côté sanitaire.",
                 )
             )
+    if single_return(p):
+        return dp, note, 0., None
     method = p["general_mode"]
     key = {KNOWN: "general_kv", DIRECT: "general_dp", DESIGN: "design_dp"}[method]
     value = p[key]
@@ -446,7 +600,7 @@ def static_setting(v, kv, name, node, issues, limits):
         issues.append(finding(text, field))
         return None, None, "Hors plage"
 
-    field = "kind" if v["preset"] else "turns"
+    field = "kind" if v["preset"] and v["preset"] not in CHARTS else "turns"
     require(v["passage"] >= 0, finding("Ouverture minimale négative.", "passage"))
     if kv is None:
         return None, None, "Donnée manquante"
@@ -464,6 +618,10 @@ def static_setting(v, kv, name, node, issues, limits):
         pts = curve(v["turns"])
     except InputError as exc:
         raise InputError(finding(str(exc), field)) from exc
+    if v["preset"] in CHARTS:
+        lo, hi = CHARTS[v["preset"]]
+        require(lo <= pts[0][0] and pts[-1][0] <= hi,
+                finding("Courbe hors plage de l’abaque Oventrop.", "turns"))
     require(pts[-1][1] <= v["kv"] + EPS, finding("Courbe supérieure au Kvs.", field))
     pos = interp(kv, [(y, x) for x, y in pts])
     target = None
@@ -471,10 +629,10 @@ def static_setting(v, kv, name, node, issues, limits):
         v["passage"] <= 0
         or not v["source"].strip()
         or not v["name"].strip()
-        or (v["preset"] in STADS and not v["proof"].strip())
+        or ((v["preset"] in STADS or v["preset"] in CHARTS) and not v["proof"].strip())
     ):
         target = valve_field(v)
-        if v["preset"] in STADS:
+        if (v["preset"] in STADS or v["preset"] in CHARTS):
             target = "passage" if v["passage"] <= 0 else "proof"
         limits.append(
             finding(
@@ -494,6 +652,9 @@ def static_setting(v, kv, name, node, issues, limits):
             pos,
             "Seuil 1 mm à vérifier" if target in ("passage", "proof") else "Référence à compléter",
         )
+    if v["preset"] in STADS and not any(abs(kv-y) <= EPS for x,y in pts):
+        limits.append(finding("Position intermédiaire IMI à vérifier sur HyTools, HySelect ou TA-SCOPE.", "kind"))
+        return None, pos, "Interpolation à confirmer"
     if v["measure_mode"] == MEAS_UNSET:
         limits.append(finding(
             "méthode de contrôle non précisée. La Δp requise pour le contrôle n’a pas été vérifiée.",
@@ -507,6 +668,8 @@ def setting_record(label, v, q, dp, kv, turns, estimate, status):
     istherm = v["kind"] in (TA, THERM)
     if istherm:
         setting = fmt(v["setting"], 1) + " °C"
+        if v["preset"] in THERM_DATA:
+            setting += " • " + THERM_DATA[v["preset"]]["points"][v["kv"]].split(" · ")[0]
     elif turns is not None:
         setting = fmt(turns, 1 if v["preset"] == OV else 3) + " tr"
     else:
@@ -555,6 +718,7 @@ def segment(name, parent="", L=15.0, mat=CU):
         a=pipe(L, mat),
         r=pipe(L, mat),
         vmax=1.5,
+        riser=False,
         q=0.0,
         draw=0.0,
         min_a=0.0,
@@ -567,7 +731,8 @@ def segment(name, parent="", L=15.0, mat=CU):
 
 def project():
     return dict(
-        schema=6,
+        schema=8,
+        single_return=False,
         **extra_settings(),
         title="Nouvelle étude",
         number="",
@@ -587,8 +752,6 @@ def project():
         generator=None,
         general_kv=None,
         common_dp=0.0,
-        vmax_col=0.95,
-        j_col=0.0,
         loop_only=False,
         terminals_ok=False,
         nodes=[segment("Départ général")],
@@ -600,8 +763,6 @@ def demonstration():
     p.update(
         title="Démonstration · trois colonnes",
         number="ESSAI",
-        vmax_col=0.50,
-        j_col=150.0,
         generator=3.0,
         general_kv=4.0,
         notes="Exemple fictif. Pertes de production et Kv indicatifs. Vérifier les données du chantier.",
@@ -718,7 +879,7 @@ def validate_schema(data):
 
     check(data, project(), "étude")
     require(
-        data["schema"] == 6 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
+        data["schema"] == 8 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
         "Version ou mode inconnu.",
     )
     require(data["nodes"], "Étude vide.")
@@ -801,6 +962,19 @@ def migrate(data):
             data["schema"] = 6
         except (KeyError, TypeError) as err:
             raise InputError("Sauvegarde V5 incomplète.") from err
+    if isinstance(data, dict) and data.get("schema") == 6:
+        require("single_return" not in data, "Sauvegarde V6 incohérente.")
+        # Une ancienne étude peut réellement comporter deux organes en série.
+        data = dict(data, schema=7, single_return=False)
+    if isinstance(data, dict) and data.get("schema") == 7:
+        data = deepcopy(data)
+        data.pop("j_col", None)
+        data.pop("vmax_col", None)
+        require(isinstance(data.get("nodes"),list), "Liste des tronçons manquante.")
+        for n in data["nodes"]:
+            require(isinstance(n,dict) and "riser" not in n, "Tronçon V7 invalide.")
+            n["riser"] = False
+        data["schema"] = 8
     return validate_schema(data)
 
 
@@ -842,6 +1016,30 @@ def hierarchy(nodes):
     for i in reversed(order):
         leaves[i] = [j for c in children[i] for j in leaves[c]] or [i]
     return N, children, order, paths, leaves
+
+
+def effective_network(p):
+    """Distinguer le collecteur commun d’une simple suite de tubes d’une boucle.
+
+    Le calcul ne modifie pas les cotes relevées. Elles restent disponibles en
+    vérification, même après un passage temporaire en dimensionnement.
+    """
+    nodes, children, order, paths, leaves = hierarchy(p["nodes"])
+    for i in order:
+        if len(leaves[i]) < 2:
+            continue
+        n = nodes[i]
+        # NF DTU 60.11 P1-1 §3.1, méthode générale, selon le lieu de passage.
+        effective = dict(n, vmax=1.5 if n["riser"] else 2.0)
+        if p["mode"] == CALC:
+            effective.update(a=dict(n["a"],size=AUTO), r=dict(n["r"],size=AUTO), q=0.)
+        nodes[i] = effective
+    return nodes, children, order, paths, leaves
+
+
+def return_too_fast(v):
+    # Refuser une égalité à 1 m/s même après un arrondi machine de la section.
+    return v >= COLLECTOR_RETURN_LIMIT or math.isclose(v, COLLECTOR_RETURN_LIMIT, rel_tol=1e-14)
 
 
 def speed(q, d):
@@ -1008,7 +1206,7 @@ def inlet_draw(p, N, ch, order):
 def compute(p):
     """Retourne des diagnostics, sans mutation du projet. Les écarts ne sont jamais corrigés en silence."""
     validate_schema(p)
-    N, ch, order, paths, leaves = hierarchy(p["nodes"])
+    N, ch, order, paths, leaves = effective_network(p)
     leaves_ids = [i for i in order if not ch[i]]
     fixed = {i for i in leaves_ids if N[i]["q"] > 0}
     verify = p["mode"] == CHECK
@@ -1024,13 +1222,6 @@ def compute(p):
     require(
         0 < p["he"] <= 200 and 0 <= p["margin"] <= 100,
         Finding("Échange extérieur ou majoration invalide.", "he" if not 0 < p["he"] <= 200 else "margin"),
-    )
-    require(
-        0.2 <= p["vmax_col"] < 1 and 0 <= p["j_col"] <= 5000,
-        Finding(
-            "Critères du collecteur invalides. Vitesse de 0,2 à moins de 1 m/s et perte de 0 à 5 000 Pa/m.",
-            "vmax_col" if not 0.2 <= p["vmax_col"] < 1 else "j_col",
-        ),
     )
     require(p["common_dp"] >= 0, Finding("Pertes communes négatives.", "common_dp"))
     issues = []
@@ -1085,8 +1276,8 @@ def compute(p):
         for side in ("a", "r"):
             b = n[side]
             require(
-                0 < b["L"] <= 10000,
-                Finding(name + "renseigner une longueur positive par sens (≤ 10 000 m).", "L", i, i + side),
+                0.001 <= b["L"] <= 10000,
+                Finding(name + PIPE_LABEL[side] + " — saisir la longueur de ce tube, entre 0,001 et 10 000 m.", "L", i, i + side),
             )
             require(
                 -50 <= b["ambient"] < target,
@@ -1287,14 +1478,8 @@ def compute(p):
             n = N[i]
             if n["r"]["size"] == AUTO:
                 v = speed(Q[i], diam[i, "r"][0])
-                jlim = p["j_col"]
-                excessive = (
-                    jlim
-                    and 1000 * friction(Q[i], diam[i, "r"][0], 1, n["r"]["roughness"], nu_water(target))[0]
-                    > jlim
-                )
                 if (len(leaves[i]) == 1 and v > 0.50 + EPS) or (
-                    len(leaves[i]) > 1 and (v > p["vmax_col"] + EPS or excessive)
+                    len(leaves[i]) > 1 and return_too_fast(v)
                 ):
                     raise_size(i, "r")
                     changed = True
@@ -1363,7 +1548,7 @@ def compute(p):
                     msg + f"point froid à {back[i]:.3f} °C, objectif {target:g} °C non atteint.",
                     "q",
                     i,
-                    tip="Contrôler les débits terminaux et le calorifuge. Sur un collecteur, le débit saisi sert au contrôle.",
+                    tip="Contrôler les débits terminaux et le calorifuge. Le débit du collecteur correspond à la somme des retours.",
                 )
             )
         if diam[i, "r"][0] > diam[i, "a"][0]:
@@ -1382,7 +1567,7 @@ def compute(p):
         for s, side, t0, t1 in [("a", "Aller", entry[i], end[i]), ("r", "Retour", mix[i], back[i])]:
             b = n[s]
             di, de = diam[i, s]
-            prefix = msg + side + " — "
+            prefix = msg + PIPE_LABEL[s] + " — "
             if di < MIN_D[b["mat"]] or (b["mat"] == PER and de < 16) or (b["mat"] == CU and de < 14):
                 issues.append(
                     Finding(prefix + "diamètre inférieur au minimum pour le matériau.", "size", i, i + s)
@@ -1409,10 +1594,10 @@ def compute(p):
                     issues.append(Finding(prefix + "vitesse inférieure à 0,20 m/s.", "size", i, i + s))
                 if not collective and v > 0.50 + EPS:
                     warnings.append(Finding(prefix + "dépassement du conseil de 0,50 m/s.", "size", i, i + s))
-                if collective and (v >= 1 or v > p["vmax_col"] + EPS):
+                if collective and return_too_fast(v):
                     issues.append(
                         Finding(
-                            prefix + "collecteur au-dessus du critère de vitesse retenu.", "size", i, i + s
+                            prefix + "la vitesse du collecteur BECS doit rester strictement inférieure à 1 m/s (§ 5.4.6).", "size", i, i + s
                         )
                     )
                 if collective and v < 0.20:
@@ -1426,10 +1611,6 @@ def compute(p):
                         )
                     )
             lin, reynold = friction(Q[i], di, b["L"], b["roughness"], nu_water((t0 + t1) / 2))
-            if s == "r" and collective and p["j_col"] and lin * 1000 / b["L"] > p["j_col"] + EPS:
-                issues.append(
-                    Finding(prefix + "perte linéique supérieure au critère retenu.", "size", i, i + s)
-                )
             if 2300 <= reynold < 4000:
                 warnings.append(
                     Finding(
@@ -1556,6 +1737,9 @@ def compute(p):
             has_valves = False
             kval = None
         else:
+            if v["preset"] in CHARTS:
+                require(0.001 <= kval <= 100000, Finding(
+                    msg + "fournir le Kvs vérifié de l’Aquastrom C pour calculer la HMT.", "kv",j,j+"van"))
             require(
                 0.001 <= kval <= 100000,
                 Finding(msg + "renseigner un Kv strictement positif.", "kv", j, j + "van"),
@@ -1575,6 +1759,10 @@ def compute(p):
                     0 < v["setting"] < start,
                     Finding(msg + "consigne de vanne incompatible avec le départ.", "setting", j, j + "van"),
                 )
+                if v["preset"] in THERM_DATA:
+                    low = THERM_DATA[v["preset"]]["tmin"]
+                    require(low <= v["setting"] <= 65, Finding(
+                        msg + f"Consigne hors plage Oventrop ({low:g} à 65 °C).", "setting", j, j+"van"))
                 if kind == TA:
                     require(
                         35 <= v["setting"] <= 80,
@@ -1623,7 +1811,8 @@ def compute(p):
     critical = max(circuits, key=lambda b: b["need"])
     base = critical["need"]
     production, prod_desc, general, gkv = common_losses(p, total, limits, warnings)
-    gv = p["general_valve"]
+    single = single_return(p)
+    gv = valve() if single else p["general_valve"]
     gt = ge = None
     gs = "Kv calculé" if p["general_mode"] == DESIGN else "Donnée de projet"
     g_floor = measurement_floor(gv)
@@ -1667,7 +1856,9 @@ def compute(p):
     if common_below and gt is not None:
         gt, gs = None, "Δp de projet insuffisante"
     settings = [setting_record("Retour général", gv, total, general, gkv, gt, ge, gs)]
-    if gv["kind"] == MISSING:
+    if single:
+        settings = []
+    elif gv["kind"] == MISSING:
         settings[0]["model"] = "Sans modèle indiqué"
         if general == 0:
             limits.append(
@@ -1695,6 +1886,9 @@ def compute(p):
                 row["turns"], estimate, status = static_setting(v, row["kv"], row["name"], j, issues, limits)
             else:
                 status = "Consigne à vérifier"
+                if v["preset"] in THERM_DATA and THERM_DATA[v["preset"]]["tmin"] == 50 and avail > 100+EPS:
+                    issues.append(Finding(msg+"Aquastrom VT au-delà de 100 kPa. Revoir la position ou la vanne.", "kv", j, j+"van"))
+                    status = "Δp hors plage"
                 if avail > row["minimum"] + 0.01:
                     warnings.append(
                         Finding(
@@ -1707,7 +1901,7 @@ def compute(p):
                     )
         settings.append(
             setting_record(
-                row["name"], v, row["q"], row["available"], row["kv"], row["turns"], estimate, status
+                "Retour unique" if single else "Retour · " + row["name"], v, row["q"], row["available"], row["kv"], row["turns"], estimate, status
             )
         )
     h = (
@@ -1756,9 +1950,12 @@ def freeze_study(p, d):
     terminal_ids = {x["id"] for x in d["branches"]}
     for n in clone["nodes"]:
         y = source[n["id"]]
+        auto_common = y["role"] == "Collecteur" and p["mode"] == CALC
+        if auto_common:
+            n["q"] = 0.
         for side in ("a", "r"):
             b = n[side]
-            if b["size"] == AUTO:
+            if auto_common or b["size"] == AUTO:
                 b["size"] = next(
                     label
                     for label, dims in labels(b["mat"]).items()
@@ -1779,7 +1976,7 @@ def fmt(x, digits=2):
 
 def tables(p, d):
     """Les mêmes données alimentent les tableaux de l'écran et la note PDF."""
-    N = {n["id"]: n for n in p["nodes"]}
+    N = effective_network(p)[0]
     groups = []
 
     def add(title, headers, rows):
@@ -1788,7 +1985,7 @@ def tables(p, d):
 
     add(
         "Débits et températures",
-        "Tronçon|Parent|Rôle|Puisage l/s|REC l/h|Entrée °C|Fin aller °C|Mélange °C|Fin REC °C",
+        "Tronçon|Parent|Rôle|Puisage l/s|BECS l/h|Entrée °C|Fin aller °C|Mélange °C|Fin BECS °C",
         [
             [
                 x["name"],
@@ -1804,17 +2001,17 @@ def tables(p, d):
             for x in d["rows"]
         ],
     )
-    for s, side in zip(("a", "r"), SIDES):
+    for s in ("a", "r"):
         add(
-            side + " · canalisations",
-            "Tronçon|Tube|Di/De mm|Choix|m|v REC m/s|v puis. m/s|Ul W/m.K|W",
+            PIPE_LABEL[s] + " · canalisations",
+            "Tronçon|Tube|Di/De mm|Choix|Longueur (m)|v boucl. m/s|v puis. m/s|Ul W/m.K|W",
             [
                 [
                     x["name"],
                     N[x["id"]][s]["mat"],
                     f"{x[s]['di']:g}/{x[s]['de']:g}",
                     "Auto" if N[x["id"]][s]["size"] == AUTO else "Imposé",
-                    fmt(N[x["id"]][s]["L"]),
+                    fmt(N[x["id"]][s]["L"], 3),
                     fmt(x[s]["v"], 3),
                     fmt(x[s]["vp"], 3),
                     fmt(x[s]["ul"], 4),
@@ -1904,7 +2101,7 @@ def tables(p, d):
     )
     add(
         "Entrées de calcul",
-        "Tronçon|Appareils locaux|Nombre aval inclus|Coeff. usage|Ø mini mm|V max m/s|Projet l/s|REC saisi l/h",
+        "Tronçon|Appareils locaux|Nombre aval inclus|Coeff. usage|Ø mini mm|V max m/s|Projet l/s|BECS saisi l/h",
         [
             [
                 x["name"],
@@ -1942,7 +2139,7 @@ def tables(p, d):
     )
     add(
         "Accessoires localisés",
-        "Tronçon|Sens|Référence|Qté|Donnée unitaire|REC l/h|Unité kPa|Total kPa|Source",
+        "Tronçon|Sens|Référence|Qté|Donnée unitaire|BECS l/h|Unité kPa|Total kPa|Source",
         [
             [
                 x["name"],
@@ -2043,11 +2240,13 @@ def pressure_breakdown(p, d):
         )
     costs = [
         ("Réseau aller et retour", "Somme des tronçons du chemin retenu", subtotal),
-        ("Vanne terminale", branch["name"], branch["minimum"] if branch["kind"] != MISSING else None),
+        ("Vanne de retour", branch["name"], branch["minimum"] if branch["kind"] != MISSING else None),
         ("Réglage général", p["general_mode"] + " • Kv " + fmt(d["general_kv"], 4), d["general"]),
         ("Production ECS", d["prod_desc"], d["production"]),
         ("Autres pertes communes", "Hors postes précédents", p["common_dp"]),
     ]
+    if single_return(p):
+        costs.pop(2)
     if d["hmt"] is not None:
         require(
             math.isclose(math.fsum(v for _, _, v in costs), d["hmt"] * G, rel_tol=1e-8, abs_tol=1e-8),
@@ -2117,7 +2316,7 @@ def _map_windows(root, width, height, area, room):
             cards.append((x, y))
     while cards:
         y0 = min(y for x, y in cards)
-        x0 = min(x for x, y in cards if y <= y0 + 116)
+        x0 = min(x for x, y in cards if y <= y0 + 134)
         left = max(0, min(x0 - 8, width - 964))
         top = max(0, min(y0 - 18, height - 532))
         right, bottom = min(width, left + 964), min(height, top + 532)
@@ -2127,7 +2326,7 @@ def _map_windows(root, width, height, area, room):
         remaining = [
             (x, y)
             for x, y in cards
-            if not (left <= x and x + 224 <= right and top <= y and y + 116 <= bottom)
+            if not (left <= x and x + 224 <= right and top <= y and y + 134 <= bottom)
         ]
         require(len(remaining) < len(cards), "Agrandissement du synoptique impossible.")
         yield (left, top, right, bottom)
@@ -2195,7 +2394,7 @@ def _map_drawing(svg, area, room):
                         # Les encadrés coupés en bord d’agrandissement figurent
                         # en entier sur une autre feuille et sur le plan général.
                         if attr("data-panel") == "section" and not (
-                            left <= tx and tx + 224 <= right and top <= ty and ty + 116 <= bottom
+                            left <= tx and tx + 224 <= right and top <= ty and ty + 134 <= bottom
                         ):
                             return
                         c.saveState()
@@ -2468,14 +2667,15 @@ def pdf_export(p, d, detailed=True):
         True,
     )
     line(
-        f"Perte de production {fmt(d['production'])} kPa. Kv général {fmt(d['general_kv'],3)}. Perte de réglage général {fmt(d['general'])} kPa. Autres pertes communes {fmt(p['common_dp'])} kPa."
+        f"Production {fmt(d['production'])} kPa. Vanne unique sur le retour. Autres pertes communes {fmt(p['common_dp'])} kPa."
+        if single_return(p) else f"Perte de production {fmt(d['production'])} kPa. Kv général {fmt(d['general_kv'],3)}. Perte de réglage général {fmt(d['general'])} kPa. Autres pertes communes {fmt(p['common_dp'])} kPa."
     )
-    line(d["prod_desc"] + "   /   " + p["general_mode"], 9)
+    line(d["prod_desc"] + ("" if single_return(p) else "   /   " + p["general_mode"]), 9)
     if p[prod_key(p)].strip():
         line("Justificatif de production • " + p[prod_key(p)], 9)
     line(scope_text(p), 10, True, green)
     line(
-        f"Échange extérieur {fmt(p['he'])} W/(m².K). Majoration sur pertes linéaires {fmt(p['margin'])} %. Collecteur retour limité à {fmt(p['vmax_col'],3)} m/s. Critère de perte {fmt(p['j_col'])+' Pa/m' if p['j_col'] else 'désactivé'}."
+        f"Échange extérieur {fmt(p['he'])} W/(m².K). Majoration sur pertes linéaires {fmt(p['margin'])} %. Critère du collecteur BECS (§ 5.4.6) : vitesse strictement inférieure à 1 m/s au débit cumulé des retours."
     )
     if p["notes"]:
         line(p["notes"])
@@ -2504,7 +2704,7 @@ def pdf_export(p, d, detailed=True):
             )
         line(heading, 16, True)
         line(
-            "A = aller au puisage (l/s)   /   R = retour de bouclage (l/h)   /   Ø intérieur et extérieur (mm)   /   Vitesses (m/s)   /   Étoile = chemin déterminant",
+            "RÉSEAU • A = aller ECS au puisage (l/s)   /   R = retour BECS (l/h)   /   Ø intérieur et extérieur (mm)   /   Vitesses (m/s)   /   Étoile = chemin déterminant",
             9,
         )
         story.append(drawing)
@@ -2532,7 +2732,7 @@ def pdf_export(p, d, detailed=True):
     tab("Décomposition des pertes", ["Poste", "Donnée retenue", "Perte en kPa", "Hauteur en mCE"], costs)
     tab(
         "Chemin vers " + d["critical"],
-        ["Tronçon", "Débit l/h", "Aller kPa", "Retour kPa", "Total kPa", "Cumul kPa"],
+        ["Tronçon", "Débit l/h", "Aller ECS kPa", "Retour BECS kPa", "Total kPa", "Cumul kPa"],
         detail,
     )
     line(
@@ -2546,17 +2746,17 @@ def pdf_export(p, d, detailed=True):
     story.append(PageBreak())
     line("Bilan thermique et hydraulique", 16, True)
     line(
-        f"Longueur aller    {fmt(sum(n['a']['L'] for n in p['nodes']))} m      /      Retour    {fmt(sum(n['r']['L'] for n in p['nodes']))} m      /      Chute de température globale    {fmt(p['start']-d['return_t'])} K",
+        f"Longueur aller ECS    {fmt(sum(n['a']['L'] for n in p['nodes']))} m      /      Longueur retour BECS    {fmt(sum(n['r']['L'] for n in p['nodes']))} m      /      Chute de température globale    {fmt(p['start']-d['return_t'])} K",
         10,
         True,
         green,
     )
     line(
-        f"Déperditions aller    {fmt(sum(r['a']['w'] for r in d['rows']),1)} W      /      Retour    {fmt(sum(r['r']['w'] for r in d['rows']),1)} W      /      Total    {fmt(d['watts'],1)} W",
+        f"Déperditions aller ECS    {fmt(sum(r['a']['w'] for r in d['rows']),1)} W      /      Retour BECS    {fmt(sum(r['r']['w'] for r in d['rows']),1)} W      /      Total    {fmt(d['watts'],1)} W",
         10,
     )
     line(
-        "REC désigne la recirculation hors puisage. Di et De sont les diamètres intérieur et extérieur. Un tiret indique une valeur absente ou sans objet.",
+        "ECS désigne le réseau aller et BECS le retour du bouclage. Les longueurs sont mesurées séparément. Di et De sont les diamètres intérieur et extérieur. Un tiret indique une valeur absente ou sans objet.",
         9,
     )
     groups = tables(p, d)
@@ -2577,14 +2777,15 @@ def pdf_export(p, d, detailed=True):
     if d["issues"] or d["limits"]:
         line("DOCUMENT PROVISOIRE • Lever les écarts et réserves avant tout réglage.", 11, True, red)
     line(
-        "Débit de circulation sans puisage. La première ligne concerne uniquement le retour commun. Les autres lignes concernent les retours des boucles terminales. La Δp minimale de projet dépend de la méthode de contrôle ; elle ne remplace ni la notice de la vanne ni la plage de l’appareil de mesure.",
+        "Une seule vanne sur le retour de la boucle, comptée une fois au débit de circulation sans puisage."
+        if single_return(p) else "Débit de circulation sans puisage. La première ligne concerne uniquement le retour commun. Les autres lignes concernent les retours des boucles terminales. La Δp minimale de projet dépend de la méthode de contrôle ; elle ne remplace ni la notice de la vanne ni la plage de l’appareil de mesure.",
         9,
     )
     tab(*groups[-1])
-    gv = p["general_valve"]
+    gv = valve() if single_return(p) else p["general_valve"]
     if gv["kind"] == STAT:
         line(
-            "Vanne générale • "
+            "Vanne du retour général • "
             + valve_label(gv)
             + "   /   Kvs "
             + fmt(gv["kv"], 3)
@@ -2645,7 +2846,7 @@ NOTES = [
     "Pertes des raccords en kPa au bouclage, par quantité × zêta × vitesse au carré / 2. Valeurs initiales indicatives, Debrunner Acifer, système à sertir, tableau 9 p. 55. Vérifier les coefficients du fabricant et la section de référence. Attribuer une seule fois les singularités, les accessoires et les majorations.",
     "Accessoires en série. Au choix, Kv, perte fixe unitaire à actualiser si le débit change ou perte à un débit connu avec correction quadratique pour une résistance fixe.",
     "Eau à 1 000 kg/m³ et 4 180 J/(kg.K). Température calculée par intégration exponentielle à Ul constant par tronçon, mélange pondéré par les débits.",
-    "Initialisation au demi-écart sur la partie propre des boucles, seuil 0,20 m/s puis itérations sur le point froid. 0,50 m/s conseillé en retour de boucle. Collecteur sous 1 m/s. Les choix plus sévères sont des critères de projet.",
+    "Initialisation au demi-écart sur la partie propre des boucles, seuil 0,20 m/s puis itérations sur le point froid. 0,50 m/s conseillé en retour de boucle. Collecteur BECS strictement sous 1 m/s. Aller ECS commun selon P1-1 § 3.1, 2 m/s en sous-sol, vide sanitaire ou local technique, 1,5 m/s en colonne montante.",
     "Darcy-Weisbach, viscosité approchée à la température moyenne, 64/Re sous 2 300 puis Colebrook. Les kPa incluent les majorations et accessoires renseignés. Les pertes des chemins excluent la vanne terminale, le générateur et les équipements généraux distincts.",
     "L'aller au puisage est un préchoix sur vitesse ou minimum saisi. Vérifier NF DTU 60.11 P1-1, pression disponible, simultanéité et abaque des petits groupes. Guide Cegibat, Le dimensionnement des réseaux bouclés, p. 42 à 47.",
     "Organes statiques selon données saisies. IMI TA-Therm ZERO DN 15/20, notice TA-Therm_ZERO_FR_low.pdf p. 2, Kv 0,30 au préréglage. Aucune simulation dynamique de régulateur, du mitigeur ou du générateur.",
@@ -2656,7 +2857,7 @@ NOTES = [
 # Le SVG ne contient aucun script. Les actions sont liées par le composant Streamlit.
 def hydraulic_svg(p, d, selected=None, interactive=False):
     """Distribution à retour direct. Les nœuds sont disposés par profondeur et par boucle."""
-    N, children, order, paths, leaves = hierarchy(p["nodes"])
+    N, children, order, paths, leaves = effective_network(p)
     rows = {r["id"]: r for r in d["rows"]} if d else {}
     roots = [i for i in order if not N[i]["parent"]]
     header = roots[0] if len(roots) == 1 and children[roots[0]] else None
@@ -2706,6 +2907,9 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
     def pipe_name(b):
         return f"{b['di']:g}/{b['de']:g}" if b["size"] == FREE else b["size"]
 
+    def length_m(n, side):
+        return fmt(n[side]["L"], 3).rstrip("0").rstrip(",") + " m"
+
     def short(value, n):
         return value if len(value) <= n else value[: n - 1] + "…"
 
@@ -2718,7 +2922,7 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
         emit(f'<g data-panel="section" transform="translate({x-112} {y})">')
         target(i, "select", "Sélectionner " + n["name"])
         emit(
-            f'<rect width="224" height="{146 if interactive else 116}" rx="9" stroke="{border}" stroke-width="{2.6 if active else 1.3}" fill="white"/>'
+            f'<rect width="224" height="{164 if interactive else 134}" rx="9" stroke="{border}" stroke-width="{2.6 if active else 1.3}" fill="white"/>'
         )
         emit(
             f'<path d="M2 28V10Q2 2 10 2H214Q222 2 222 10V28Z" fill="{"#dcf5f2" if active else "#edf3f7"}"/>'
@@ -2745,7 +2949,7 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
                     else (
                         (v < 0.20 - EPS or v > 0.50 + EPS)
                         if len(leaves[i]) == 1
-                        else (v >= 1 or v > p["vmax_col"] + EPS)
+                        else return_too_fast(v)
                     )
                 )
                 text(
@@ -2763,10 +2967,9 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
             text(10, 106, "Retour  " + fmt(r["r"]["t1"], 1) + " °C", 11, muted)
         else:
             for s, mark, yy, col in [("a", "Aller", 47, red), ("r", "Retour", 68, "#895700")]:
-                text(10, yy, mark + "  " + short(pipe_name(n[s]), 15), 12, col, 700)
-                text(214, yy, fmt(n[s]["L"], 1) + " m", 12, muted, 500, "end")
+                text(10, yy, PIPE_LABEL[s] + "  " + short(pipe_name(n[s]), 15), 12, col, 700)
             text(10, 88, "Saisie • calcul suspendu", 11, "#92470c", 700)
-            text(10, 106, "REC  " + (fmt(n["q"], 1) + " l/h" if n["q"] else "libre"), 11, muted)
+            text(10, 106, "BECS  " + (fmt(n["q"], 1) + " l/h" if n["q"] else "auto"), 11, muted)
         text(
             214,
             106,
@@ -2776,6 +2979,9 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
             600,
             "end",
         )
+        # Une ligne de longueurs par carte, y compris les collecteurs intermédiaires.
+        for side, cx, color in [("a", 56, red), ("r", 166, "#895700")]:
+            text(cx, 125, PIPE_LABEL[side] + " " + length_m(n, side), 10.5, color, 700, "middle", cap=106)
         emit("</g>")
         if interactive:
             for cmd, label, left, w in [
@@ -2785,14 +2991,14 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
             ]:
                 target(i, cmd, label + " · " + n["name"])
                 emit(
-                    f'<rect x="{left}" y="114" rx="5" width="{w}" height="26" fill="{"#ffebeb" if cmd=="delete" else "#e8f1f5"}"/>'
+                    f'<rect x="{left}" y="132" rx="5" width="{w}" height="26" fill="{"#ffebeb" if cmd=="delete" else "#e8f1f5"}"/>'
                 )
                 if cmd == "delete":
                     emit(
-                        '<path d="M196 122H209 M200 120H205 M198 124L199 133H206L207 124 M202.5 124V131" fill="none" stroke="#b6192d" stroke-width="1.5"/>'
+                        '<path transform="translate(0 18)" d="M196 122H209 M200 120H205 M198 124L199 133H206L207 124 M202.5 124V131" fill="none" stroke="#b6192d" stroke-width="1.5"/>'
                     )
                 else:
-                    text(left + w / 2, 131, "+ " + label, 11, dark, 700, "middle")
+                    text(left + w / 2, 149, "+ " + label, 11, dark, 700, "middle")
                 emit("</g>")
         emit("</g>")
 
@@ -2842,27 +3048,18 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
         "middle",
     )
     text(167, base + 24, fmt(d["total"], 1) + " l/h" if d else "Circulateur", 12, dark, 700, "middle")
-    emit(f'<path d="M153 {base-6}l12 6 -12 6Z" fill="{red}"/>')
+    if not single_return(p):
+        # Organe commun, après la réunion des retours et avant le circulateur.
+        emit(f'<g transform="translate(268 {base+42})"><title>Réglage du retour général</title>'
+             f'<path d="M-11 -9V9L11 -9V9Z" fill="white" stroke="{dark}" stroke-width="2"/>'
+             f'<path d="M0 0v-15m-6 0h12" stroke="{dark}" stroke-width="2"/></g>')
+        text(268, base+66, "Retour général", 10, dark, 700, "middle")
     if header:
         card(header, 123, base - 346)
-        text(15, base - 175, "DÉPART COMMUN", 11, muted, 700)
-        text(
-            15,
-            base - 154,
-            "Aller  "
-            + fmt(N[header]["a"]["L"], 1)
-            + " m    /    Retour  "
-            + fmt(N[header]["r"]["L"], 1)
-            + " m",
-            11,
-        )
-        text(
-            15,
-            base - 132,
-            str(len(slots)) + " boucle(s)   ·   " + str(sum(N[header]["fixtures"].values())) + " app. locaux",
-            11,
-            muted,
-        )
+        text(15, base - 156, "COLLECTEUR" if len(slots)>1 else "TRONÇON EN SÉRIE", 11, muted, 700)
+        text(15, base - 136, "Aller ECS   " + length_m(N[header], "a"), 12, red, 700)
+        text(15, base - 117, "Retour BECS   " + length_m(N[header], "r"), 12, "#895700", 700)
+        text(155, base - 156, str(len(slots))+" boucle(s)", 11, muted)
     else:
         text(24, base - 211, "DÉPART PRODUCTION", 12, muted, 700)
         text(24, base - 185, str(len(slots)) + " boucle(s)", 15, dark, 700)
@@ -2879,10 +3076,8 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
             "Tronçon "
             + n["name"]
             + " · "
-            + fmt(n["a"]["L"], 1)
-            + " m aller / "
-            + fmt(n["r"]["L"], 1)
-            + " m retour",
+            + "Aller ECS " + length_m(n, "a")
+            + " / Retour BECS " + length_m(n, "r"),
             region=(
                 min(x - 112, coords[leaves[i][0]] - 36),
                 y - 248,
@@ -2901,7 +3096,7 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
                 )
             cy = top + 65
         else:
-            top = y - 181
+            top = y - 168
             cy = y - 346
             line(f"M{left} {y}V{top}")
             line(f"M{left} {top}H{right}V{y+42}", True)
@@ -2911,15 +3106,13 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
                 line(f"M{left} {yy}h-36", thin=True)
                 dot(left - 36, yy, dark)
             text(left - 35, top + 99, str(count) + " app.", 11, muted, 600, "middle")
-            text(x, top + 123, fmt(n["a"]["L"], 1) + " m", 11, muted, 500, "middle")
-            text(x, top + 142, fmt(n["r"]["L"], 1) + " m", 11, "#926310", 500, "middle")
             emit(
-                f'<path d="M{left-6} {y-23}l6 -12 6 12Z" fill="{red}"/><path d="M{right-6} {top+38}l6 12 6 -12Z" fill="{gold}"/>'
+                f'<path d="M{right-6} {top+38}l6 12 6 -12Z" fill="{gold}"/>'
             )
             v = n["valve"]
             tint = dark if v["kind"] != MISSING else "#8b9ba8"
             emit(
-                f'<g transform="translate({right} {y-43})"><title>{esc(v["kind"]+" "+v["name"])}</title><path d="M-9 -11H9L-9 11H9Z" fill="white" stroke="{tint}" stroke-width="2"/><path d="M0 0h15m0 -6v12" fill="none" stroke="{tint}" stroke-width="2"/></g>'
+                f'<g transform="translate({right} {y-43})"><title>Vanne de retour • {esc(v["kind"]+" "+v["name"])}</title><path d="M-9 -11H9L-9 11H9Z" fill="white" stroke="{tint}" stroke-width="2"/><path d="M0 0h15m0 -6v12" fill="none" stroke="{tint}" stroke-width="2"/></g>'
             )
             text(
                 right + 21,
@@ -2964,7 +3157,7 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
     text(
         width - 14,
         height - 13,
-        "ECS  ━  ALLER     /     REC  ┄  RETOUR     •     Ø INT./EXT. EN MM",
+        "ALLER ECS     /     RETOUR BECS     •     Ø INT./EXT. EN MM",
         10,
         muted,
         700,
@@ -2976,13 +3169,14 @@ def hydraulic_svg(p, d, selected=None, interactive=False):
 
 def map_defaults(p):
     """Données minimales du panneau, sans exposer de projet éditable au navigateur."""
-    N, children, order, _, _ = hierarchy(p["nodes"])
+    N, children, order, _, leaves = effective_network(p)
     return {
         i: dict(
             name=n["name"],
             up=n["parent"],
             parent=N[n["parent"]]["name"] if n["parent"] else "Production",
             kids=[N[j]["name"] for j in children[i]],
+            common_auto=p["mode"] == CALC and len(leaves[i]) > 1,
             q=n["q"],
             draw=n["draw"],
             fixtures=n["fixtures"],
@@ -3014,11 +3208,12 @@ def map_command(study, event):
     """Appliquer une seule édition sur une copie. Conserver les identifiants des autres branches."""
     p = deepcopy(study)
     nodes = p["nodes"]
-    N, kids, *_ = hierarchy(nodes)
+    N, kids, _, _, leaves = hierarchy(nodes)
     i = event.get("id")
     op = event.get("op")
     require(isinstance(i, str) and i in N, "Sélection expirée.")
     n = N[i]
+    common_auto = p["mode"] == CALC and len(leaves[i]) > 1
     parent = n["parent"]
     require(op in ("edit", "parallel", "extend", "delete", "copy"), "Commande inconnue.")
     if op == "delete":
@@ -3073,9 +3268,10 @@ def map_command(study, event):
             b = new[side]
             b["L"] = number(side, 10000)
             if op == "edit":
-                size = event.get(side + "size")
-                require(size in [AUTO, *labels(b["mat"]), b["size"]], "Tube indisponible.")
-                b["size"] = size
+                if not common_auto:
+                    size = event.get(side + "size")
+                    require(size in [AUTO, *labels(b["mat"]), b["size"]], "Tube indisponible.")
+                    b["size"] = size
                 if side + "_thermal" in event:
                     pre = side + "_"
                     b["thermal"] = event[pre + "thermal"]
@@ -3092,7 +3288,8 @@ def map_command(study, event):
                         f.update(qty=int(qty), coef=number(pre + key + "_z", 1e4))
         if op == "edit":
             new["draw"] = number("draw", 1e7)
-            new["q"] = number("q", 1e6)
+            if not common_auto:
+                new["q"] = number("q", 1e6)
         if op in ("edit", "parallel", "extend") and "fixtures" in event:
             require(
                 isinstance(event["fixtures"], dict) and set(event["fixtures"]) == set(APPS),
@@ -3239,7 +3436,8 @@ export default function({data,parentElement,setTriggerValue}) {
    if(op==='parallel') info="Nouvelle branche alimentée par "+n.parent+", comme "+n.name+".";
    if(op==='extend')info="Le nouveau tronçon partira de l’extrémité de "+n.name+"."+(end?" La vanne terminale et le débit de boucle seront transférés à la nouvelle extrémité.":" Les autres branches restent raccordées.");
    if(op==='copy')info="Copie en parallèle des seules données locales, y compris les appareils, les accessoires et les réglages. Vérifier les valeurs reprises.";
-   if(edit)info="Ø intérieur / extérieur en mm. REC à 0 pour un débit libre en dimensionnement. Sur un collecteur, le REC saisi sert au contrôle.";
+   if(edit)info=n.common_auto?"Collecteur automatique. Le débit BECS est la somme des débits des boucles desservies.":"Ø intérieur / extérieur en mm. En dimensionnement, laisser 0 pour un débit de bouclage automatique.";
+   if(!del)info+="\nSaisir chaque trajet séparément. Aller ECS vers les robinets, retour BECS vers la production. Ne pas additionner les deux longueurs.";
    if(op==='parallel'||op==='extend')info+="\nVérifier les longueurs préremplies. Matériaux et isolation repris. "+(data.auto?"Diamètres automatiques.":"Diamètres repris à vérifier.")+" Compléter les données dans Tronçons.";
    el('#title').textContent=title[op]+" · "+n.name;
    el('#explain').textContent=info;
@@ -3263,18 +3461,22 @@ export default function({data,parentElement,setTriggerValue}) {
      const used=Object.values(data.nodes).map(r=>r.name.trim().toLowerCase());
      let idx=1;while(used.includes('tr'+idx))idx++;
      field('name',"Nom du tronçon",edit?n.name:'TR'+idx);
-     field('a','Longueur aller (m)',n.a.L,'number');
-     field('r','Longueur retour (m)',n.r.L,'number');
-     if(edit){
-        field('asize','Aller · '+n.a.mat,n.a.size,'select',n.a.options);
-        field('rsize','Retour · '+n.r.mat,n.r.size,'select',n.r.options);
-        field('draw','Puisage de projet (l/s)',n.draw,'number');
-        field('q','REC (l/h)',n.q,'number');
+     field('a','Longueur aller ECS (m)',n.a.L,'number');
+     field('r','Longueur retour BECS (m)',n.r.L,'number');
+     for(const side of ['a','r']){controls[side].min='0.001';controls[side].max='10000'}
+     if(edit && !n.common_auto){
+        field('asize','Aller ECS · '+n.a.mat,n.a.size,'select',n.a.options);
+        field('rsize','Retour BECS · '+n.r.mat,n.r.size,'select',n.r.options);
+        field('q','Débit BECS (l/h)',n.q,'number');
+     }
+     if(edit)field('draw','Puisage de projet (l/s) · 0 = auto',n.draw,'number');
+     if(edit && n.common_auto){
+        controls.draw.parentElement.className='wide';
      }
      if(edit || op==='parallel' || (op==='extend' && kids)){
        if(!edit){
          field('draw','Puisage de projet (l/s)',0,'number');
-         field('q','REC (l/h)',0,'number');
+         field('q','Débit BECS (l/h)',0,'number');
        }
        const details=document.createElement('details'), summary=document.createElement('summary');
        details.className='wide';
@@ -3293,7 +3495,7 @@ export default function({data,parentElement,setTriggerValue}) {
        const tube=n[side], pre=side+'_';
        const details=document.createElement('details'), summary=document.createElement('summary');
        details.className='wide';
-       summary.textContent=(side==='a'?'Aller':'Retour')+' • isolation, coudes et tés';
+       summary.textContent=(side==='a'?'Aller ECS':'Retour BECS')+' • isolation, coudes et tés';
        details.append(summary);
        const grid=document.createElement('div');grid.className='appliances';details.append(grid);
        fields.append(details);
@@ -3380,7 +3582,7 @@ export default function({data,parentElement,setTriggerValue}) {
 
 def diagnostics(p):
     """Contrôles disponibles même avant la saisie des longueurs."""
-    N, ch, order, paths, leaves = hierarchy(p["nodes"])
+    N, ch, order, paths, leaves = effective_network(p)
     data = []
     for i in order:
         n = N[i]
@@ -3394,7 +3596,7 @@ def diagnostics(p):
         data.append(
             {
                 "Repère": n["name"],
-                "REC saisi l/h": n["q"] or None,
+                "BECS saisi l/h": n["q"] or None,
                 "Somme filles l/h": subtotal,
                 "Écart l/h": n["q"] - subtotal if n["q"] and subtotal else None,
                 "V saisie m/s": round(speed(n["q"], di), 4) if n["q"] > 0 and di else None,
@@ -3500,7 +3702,7 @@ def main():
 
     if "study" not in state:
         replace(example_with_settings())
-    elif state.study.get("schema") in (2, 3, 4, 5):
+    elif state.study.get("schema") in (2, 3, 4, 5, 6, 7):
         replace(migrate(state.study), state.get("selection"))
         state.pop("hydro_undo", None)
     if "message" in state:
@@ -3699,7 +3901,7 @@ def main():
 
     def choose_model(v, scope, label, common=False, intermediate=False, node=""):
         current = v["preset"] or v["kind"]
-        options = [MISSING, OV, *STADS, STAT]
+        options = [MISSING, OV, *STADS, *CHARTS, STAT]
         if not common:
             options.extend([*THERMS, THERM])
         if current == TA:
@@ -3708,6 +3910,8 @@ def main():
             options = list(dict.fromkeys([MISSING, current]))
 
         def shown(x):
+            if x in CATALOG:
+                return x + " · " + article_no(x) + (" · abaque" if x in CHARTS else "")
             return {
                 MISSING: "Sans modèle • Kv ou kPa seuls" if common else "Choisir une vanne",
                 STAT: "Statique personnalisée",
@@ -3746,7 +3950,7 @@ def main():
                 label_visibility="visible" if common or intermediate else "collapsed",
             )
 
-    def valve_details(v, scope):
+    def valve_details(v, scope, flow=None):
         family = v["kind"]
         model = v["preset"]
         if family == MISSING:
@@ -3754,6 +3958,7 @@ def main():
             return
         if model or family == TA:
             st.text(valve_label(v))
+            st.caption("Vérifier la référence, la révision de la fiche et les justificatifs sanitaires pour cette installation.")
             st.markdown("[Ouvrir la fiche technique](" + SOURCES[model or TA] + ")")
         else:
             field(v, "name", "Référence exacte et DN", scope)
@@ -3777,11 +3982,19 @@ def main():
                 st.markdown(f"Repère : **{fmt(default, 3)} kPa** ([COSTIC § 4.2.5]({MEAS_SOURCE})). Vérifier la notice et l’appareil de mesure.")
             else:
                 st.caption("Le calcul ne vérifie pas l’aptitude à la mesure tant que la méthode de contrôle n’est pas choisie.")
-            if model:
+            if model in CHARTS:
+                lo, hi = CHARTS[model]
+                st.info(f"Abaque p. 3, plage {fmt(lo,1)} à {fmt(hi,1)}. Compléter avec les valeurs vérifiées pour cette référence. La C II possède une courbe différente.")
+                field(v, "kv", "Kvs à pleine ouverture", scope, step=0.001)
+            if model and model not in CHARTS:
                 st.caption("Kvs " + fmt(v["kv"], 3) + " • " + v["source"])
-                with st.expander("Courbe constructeur • tours et Kv"):
+                if not flow:
+                    st.caption("Pour les pertes par position, sélectionner le débit du retour dans Vannes ECS.")
+                with st.expander("Courbe constructeur • tours, Kv et perte de charge"):
+                    if flow:
+                        st.caption("Pertes théoriques au débit de la boucle de " + fmt(flow,2) + " l/h.")
                     st.dataframe(
-                        [{"Tours": t, "Kv": kv} for t, kv in curve(v["turns"])],
+                        [{"Tours": t, "Kv": kv, **({"Δp (kPa)": round(kv_loss(flow,kv),6)} if flow else {})} for t, kv in curve(v["turns"])],
                         hide_index=True,
                         width="stretch",
                     )
@@ -3799,7 +4012,7 @@ def main():
                     "Plage recommandée de 1 à 6,5 tours. Passage de 1 mm retenu dès 1 tour. Kv utile maximal de 1,96. Affichage au dixième de tour. Vérifier le débit sur site."
                 )
             else:
-                if model in STADS:
+                if model in STADS or model in CHARTS:
                     st.caption(
                         "La fiche Kv ne confirme pas le passage de 1 mm. Les tours restent estimatifs jusqu’à justification du seuil."
                     )
@@ -3811,15 +4024,24 @@ def main():
                     step=0.01,
                     help="Laisser 0 si le seuil constructeur est inconnu. Un millimètre ne correspond pas nécessairement à un tour.",
                 )
-                if model in STADS:
+                if model in STADS or model in CHARTS:
                     field(v, "proof", "Justificatif du passage de 1 mm", scope)
         else:
             field(v, "setting", "Consigne de la vanne (°C)", scope, step=0.5)
+            if model in THERM_DATA:
+                db = THERM_DATA[model]
+                field(v, "kv", "Point hydraulique retenu", scope, options=list(db["points"]),
+                      show=lambda value: db["points"][value]+" · Kv "+fmt(value,3))
+                st.caption(f"Consigne de {db['tmin']:g} à 65 °C. Point initial au débit résiduel, à confirmer. Voir Vannes ECS pour les pertes par position.")
             if family == TA:
                 st.caption(
                     "Kv nominal 0,30 au préréglage. Plage 35 à 80 °C. Vérifier le point réel sur la notice."
                 )
             st.caption("Commande thermostatique • pas de réglage manuel en tours. Modulation hors calcul.")
+            if flow and model in THERMS:
+                st.caption("Au point choisi, la perte théorique est de " + fmt(kv_loss(flow,v["kv"]),3) + " kPa. Comparer à la pression disponible sur la boucle.")
+                with st.expander("Points constructeur • Kv et perte de charge"):
+                    st.dataframe(catalogue_rows(model,flow),hide_index=True,width="stretch")
 
     def show_valve_result(s):
         st.write("**" + s["setting"] + "** · " + s["status"])
@@ -3831,7 +4053,7 @@ def main():
             st.caption(
                 "Estimation théorique de "
                 + fmt(s["estimate"], 3)
-                + " tour(s). Justificatif manquant, ne pas appliquer sur chantier."
+                + " tour(s). À confirmer avant utilisation sur chantier."
             )
 
     with st.sidebar:
@@ -3856,7 +4078,7 @@ def main():
                         data = decode(upload.getvalue())
                     else:
                         data = {
-                            "Étude vierge": project,
+                            "Étude vierge": blank_project,
                             "Exemple 3 colonnes": example_with_settings,
                             "Trame Vitré à compléter": vitre,
                         }[src]()
@@ -3869,7 +4091,7 @@ def main():
         st.caption(
             "Vérification : fixer les tubes et les débits de fin de boucle."
             if p["mode"] == CHECK
-            else "Choisir Auto ou imposer une section. Zéro laisse le débit de boucle libre."
+            else "Collecteurs automatiques. Sur une boucle, choisir Auto ou imposer un diamètre. Un débit nul laisse le calcul libre."
         )
         field(p, "usage", "Usage", options=[HOME, OTHER])
         field(p, "start", "Départ réseau (°C)", step=0.5)
@@ -3881,8 +4103,6 @@ def main():
             help="Objectif de calcul strictement supérieur à 50 °C et inférieur au départ.",
         )
         with st.expander("Critères du bureau d’études"):
-            field(p, "vmax_col", "Vitesse max. collecteur REC (m/s)", step=0.05)
-            field(p, "j_col", "Limite collecteur en Pa/m (0 désactive)", step=10.0)
             field(p, "he", "Échange extérieur (W/m².K)")
             field(
                 p,
@@ -3911,31 +4131,37 @@ def main():
                 help="Perte de charge de la production au débit réellement traversant. Saisir zéro uniquement si justifié.",
             )
         field(p, prod_key(p), "Référence ou justification de production")
-        st.subheader("Équilibrage général")
-        st.caption(
-            "Une seule vanne sur le retour commun. Ne pas la compter dans les accessoires ou sur une boucle."
-        )
-        field(p, "general_mode", "Donnée disponible", options=[DIRECT, KNOWN, DESIGN])
-        if p["general_mode"] == KNOWN:
-            field(
-                p,
-                "general_kv",
-                "Kv effectif au réglage retenu",
-                step=0.001,
-                help="Kv correspondant à la position réelle de la vanne générale.",
-            )
-        elif p["general_mode"] == DIRECT:
-            field(p, "general_dp", "Perte de la vanne générale (kPa)", step=0.1)
-            st.caption("Valeur fixe à actualiser si le débit change.")
+        st.subheader("Retour du bouclage")
+        if one_loop(p):
+            field(p, "single_return", "Une seule vanne sur le retour",
+                  help="À décocher uniquement si un second organe distinct est installé en série sur le retour commun.")
+        if single_return(p):
+            st.caption("Choisir la vanne dans Équilibrage. Sa perte est comptée une seule fois.")
         else:
-            field(p, "design_dp", "Perte à créer sur le retour général (kPa)", step=0.1)
             st.caption(
-                "Le logiciel calcule le Kv cible avec le débit total de bouclage puis les tours si la courbe est disponible."
+                "Une seule vanne sur le retour commun. Ne pas la compter dans les accessoires ou sur une boucle."
             )
-        gv = p["general_valve"]
-        choose_model(gv, "common", "Vanne générale (facultative)", common=True)
-        if gv["kind"] != MISSING:
-            valve_details(gv, "common")
+            field(p, "general_mode", "Donnée disponible", options=[DIRECT, KNOWN, DESIGN])
+            if p["general_mode"] == KNOWN:
+                field(
+                    p,
+                    "general_kv",
+                    "Kv effectif au réglage retenu",
+                    step=0.001,
+                    help="Kv correspondant à la position réelle de la vanne générale.",
+                )
+            elif p["general_mode"] == DIRECT:
+                field(p, "general_dp", "Perte de la vanne générale (kPa)", step=0.1)
+                st.caption("Valeur fixe à actualiser si le débit change.")
+            else:
+                field(p, "design_dp", "Perte à créer sur le retour général (kPa)", step=0.1)
+                st.caption(
+                    "Le logiciel calcule le Kv cible avec le débit total de bouclage puis les tours si la courbe est disponible."
+                )
+            gv = p["general_valve"]
+            choose_model(gv, "common", "Vanne générale (facultative)", common=True)
+            if gv["kind"] != MISSING:
+                valve_details(gv, "common")
         field(
             p,
             "common_dp",
@@ -3960,16 +4186,19 @@ def main():
     if d:
         with st.sidebar:
             st.caption("Au débit de " + fmt(d["total"], 1) + " l/h")
-            st.write(
-                "Production **"
-                + fmt(d["production"], 3)
-                + " kPa**  •  Retour général **"
-                + fmt(d["general"], 3)
-                + " kPa**"
-            )
-            st.caption(
-                "Kv général " + fmt(d["general_kv"], 4) + "  •  Préréglage " + d["settings"][0]["setting"]
-            )
+            if single_return(p):
+                st.caption("Production " + fmt(d["production"],3) + " kPa • Une vanne de retour")
+            else:
+                st.write(
+                    "Production **"
+                    + fmt(d["production"], 3)
+                    + " kPa**  •  Retour général **"
+                    + fmt(d["general"], 3)
+                    + " kPa**"
+                )
+                st.caption(
+                    "Kv général " + fmt(d["general_kv"], 4) + "  •  Préréglage " + d["settings"][0]["setting"]
+                )
         for box, (label, val) in zip(
             st.columns(5),
             [
@@ -4077,7 +4306,7 @@ def main():
     except InputError as err:
         st.warning("Synoptique en attente. " + str(err))
 
-    net, balance, ends_tab, plan, results, report, info = st.tabs(
+    net, balance, ends_tab, plan, results, report, info, library = st.tabs(
         [
             "Tronçons",
             "Équilibrage",
@@ -4086,8 +4315,55 @@ def main():
             "Calculs",
             "Rapports PDF",
             "Affaire et méthode",
+            "Vannes ECS",
         ]
     )
+    with library:
+        st.subheader("Vannes d’équilibrage ECS")
+        st.caption(f"{len(CATALOG)} références documentées • Consultation indépendante de l’étude. Pour changer la vanne d’une boucle, ouvrir Équilibrage.")
+        rates = {f"{i+1} · {r['label']}": r["q"] for i,r in enumerate(d["settings"])} if d else {}
+        left, right = st.columns([1.3,1])
+        with right:
+            mode = st.selectbox("Débit de comparaison", [*rates, "Débit libre"], key=k("catflow"))
+            if mode in rates:
+                rate = rates[mode]
+            else:
+                rate = st.number_input("Débit à tester (l/h)", min_value=.001, max_value=1e7,
+                                       value=100., format="%.3f", key=k("catrate"))
+            st.write("Débit utilisé **"+fmt(rate,3)+" l/h**")
+        with left:
+            brand = st.radio("Fabricant", ["Oventrop","IMI"], horizontal=True, key=k("catbrand"))
+            group = st.radio("Fonction", ["Statique","Thermostatique"], horizontal=True, key=k("catgroup"))
+            models = [m for m in CATALOG if m.startswith(brand) and ((m in STATIC_DATA) == (group=="Statique"))]
+            model = st.selectbox("Référence et diamètre", models, format_func=lambda m:m+" · "+article_no(m),
+                                 key=k("catmodel"+brand+group))
+            st.link_button("Consulter la fiche technique PDF", SOURCES[model])
+        st.markdown("**" + model + "  /  " + article_no(model) + "**")
+        st.caption("La perte de charge dépend du débit et de l’ouverture. Calcul pour l’eau en kPa avec 100 × (Q / Kv)², Q en m³/h. Une valeur calculable peut dépasser les limites d’emploi.")
+        if model in CHARTS:
+            lo,hi = CHARTS[model]
+            st.info(f"Lire la page 3 de la fiche 2020, positions recommandées de {fmt(lo,1)} à {fmt(hi,1)}. Pas de table chiffrée vérifiée pour cette génération.")
+            st.markdown("**Convertir un point de l’abaque**")
+            st.caption("Choisir une position, puis relever le débit et la perte sur la même droite. 10 mbar valent 1 kPa.")
+            a,b,c = st.columns(3)
+            pos = a.number_input("Position lue", lo, hi, value=None, step=.5, key=k(model+"readpos"))
+            qx = b.number_input("Débit lu (l/h)", .001, 1e7, value=None, key=k(model+"readq"))
+            dx = c.number_input("Perte lue (kPa)", .001, 1e7, value=None, format="%.3f", key=k(model+"readdp"))
+            if pos and qx and dx:
+                inferred = qx / 1000 * math.sqrt(100 / dx)
+                st.write(f"Position {fmt(pos,2)} · Kv estimé {fmt(inferred,5)} · Perte à {fmt(rate,2)} l/h **{fmt(kv_loss(rate,inferred),4)} kPa**")
+                st.caption("Lecture manuelle indicative. Aucun transfert automatique vers le dimensionnement.")
+        else:
+            if model in STATIC_DATA:
+                st.caption("Kvs à pleine ouverture " + fmt(STATIC_DATA[model][-1],3) + (" • Plage recommandée de 1 à 6,5 tours." if model == OV else " • Vérifier le passage de 1 mm et les positions intermédiaires avec IMI."))
+            else:
+                st.caption("Les points sont liés à la température et au régime de la vanne. Les positions ne sont pas des tours.")
+            st.dataframe(catalogue_rows(model,rate), hide_index=True, width="stretch",
+                         column_config={"Δp (kPa)": st.column_config.NumberColumn(format="%.6f"),
+                                        "Kv (m³/h)": st.column_config.NumberColumn(format="%.3f")})
+        st.download_button("Exporter toutes les références et leurs pertes à ce débit (CSV)",
+                           valve_export(rate), "HydroECS_vannes.csv", "text/csv", key=k("exportvalves"))
+        st.caption("F et M désignent les raccords femelle et mâle. Fiches accessibles en ligne. Vérifier la révision, la disponibilité, les justificatifs sanitaires et le passage utile de la référence retenue.")
     with net:
         st.caption(
             "Sélectionnez le tronçon sur le dessin ou dans la liste. Prolonger ajoute un tube à sa suite. En parallèle crée une branche alimentée au même endroit."
@@ -4144,6 +4420,9 @@ def main():
             desc.update(t["id"] for t in nodes if t["parent"] in desc)
             if before == len(desc):
                 break
+        shared = sum(not any(t["parent"]==x for t in nodes) for x in desc) > 1
+        auto_common = shared and p["mode"] == CALC
+        calculated = next((row for row in d["rows"] if row["id"] == i), None) if d else None
         options = [""] + [j for j in byid if j not in desc]
         if n["parent"] not in options:
             options.append(n["parent"])
@@ -4153,43 +4432,60 @@ def main():
         with b:
             field(n, "parent", "Alimenté par", i, options=options, show=display)
         with c:
-            field(
-                n,
-                "q",
-                "REC (l/h) · 0 = libre",
-                i,
-                step=5.0,
-                help="En fin de boucle, valeur imposée. Sur tronçon intermédiaire, valeur de contrôle comparée à la somme aval.",
-            )
-        if parented:
+            if auto_common:
+                with focus_zone(i, "q"):
+                    st.caption("Débit BECS calculé")
+                    st.write("**" + (fmt(calculated["q"],1)+" l/h" if calculated else "Somme des retours") + "**")
+            else:
+                field(
+                    n,
+                    "q",
+                    "Débit BECS (l/h) · 0 = libre",
+                    i,
+                    step=5.0,
+                    help="En fin de boucle, valeur imposée. Sur tronçon intermédiaire, valeur de contrôle comparée à la somme aval.",
+                )
+        if shared:
+            route = "colonne montante" if n["riser"] else "sous-sol, vide sanitaire ou local technique"
+            designation = "Collecteur automatique" if auto_common else "Contrôle du collecteur"
+            st.caption(f"{designation} · Aller ECS en {route} (voir Puisage et appareils). Le retour BECS doit rester sous 1 m/s au débit cumulé des boucles.")
+            if auto_common and (n["q"] or any(n[t]["size"] != AUTO for t in ("a","r"))):
+                st.caption("Les valeurs relevées du collecteur sont conservées pour le mode Vérification. En dimensionnement, les diamètres et le débit BECS sont recalculés.")
+        elif parented:
             st.caption(
                 "Tronçon intermédiaire. Les débits des branches aval sont additionnés automatiquement."
             )
+        st.caption("Mesurer chaque tuyau séparément, sans cumuler les deux trajets. Une longueur commune à plusieurs boucles se saisit une seule fois.")
         for col, s, side in zip(st.columns(2), ("a", "r"), SIDES):
             b = n[s]
             scope = i + s
             with col, st.container(border=True):
-                st.markdown("#### " + side)
+                st.markdown("#### " + PIPE_LABEL[s])
+                st.caption("Vers les points de puisage" if s=="a" else "Vers la production d’eau chaude")
+                field(b, "L", "Longueur " + ("aller ECS" if s == "a" else "retour BECS") + " (m)",
+                      scope, step=1.0, help=PIPE_HELP[s])
                 a1, a2 = st.columns(2)
                 with a1:
                     field(b, "mat", "Matériau", scope, options=list(TUBES))
                 with a2:
-                    field(
-                        b,
-                        "size",
-                        "Ø intérieur / extérieur (mm)",
-                        scope,
-                        options=[AUTO, FREE, *labels(b["mat"])] + ([UNSET] if b["size"] == UNSET else []),
-                    )
-                if b["size"] == FREE:
+                    if auto_common:
+                        with focus_zone(scope, "size"):
+                            st.caption("Ø int. / ext. calculé")
+                            st.write(f"**{calculated[s]['di']:g}/{calculated[s]['de']:g} mm**" if calculated else "Automatique")
+                    else:
+                        field(
+                            b,
+                            "size",
+                            "Ø intérieur / extérieur (mm)",
+                            scope,
+                            options=[AUTO, FREE, *labels(b["mat"])] + ([UNSET] if b["size"] == UNSET else []),
+                        )
+                if not auto_common and b["size"] == FREE:
                     with a1:
                         field(b, "di", "Ø intérieur (mm)", scope, step=0.01)
                     with a2:
                         field(b, "de", "Ø extérieur (mm)", scope, step=0.01)
-                with a1:
-                    field(b, "L", "Longueur (m)", scope, step=1.0)
-                with a2:
-                    field(b, "ambient", "Air ambiant (°C)", scope, step=1.0)
+                field(b, "ambient", "Air ambiant (°C)", scope, step=1.0)
                 field(
                     b,
                     "thermal",
@@ -4287,7 +4583,12 @@ def main():
             with c2:
                 field(n, "min_a", "Ø int. mini d’abaque (mm)", i)
             with c3:
-                field(n, "vmax", "Vitesse max. aller (m/s)", i, step=0.1)
+                if shared:
+                    field(n, "riser", "Passage de l’aller ECS", i, options=[False, True],
+                          show=lambda x: "Colonne montante" if x else "Sous-sol, vide sanitaire ou local technique",
+                          help="Le lieu de passage détermine la vitesse de calcul selon la méthode générale du DTU 60.11 P1-1.")
+                else:
+                    field(n, "vmax", "Vitesse max. aller (m/s)", i, step=0.1)
             cols = st.columns(4)
             for j, name in enumerate(APPS):
                 with cols[j % 4]:
@@ -4307,7 +4608,7 @@ def main():
             st.caption("Tronçon intermédiaire. Les vannes des retours se règlent dans Équilibrage.")
         else:
             with st.container(border=True):
-                st.text("Vanne de cette boucle • " + valve_label(v))
+                st.text("Vanne sur le retour • " + valve_label(v))
                 st.button(
                     "Régler cette boucle",
                     key=k(i + "openbal"),
@@ -4369,9 +4670,10 @@ def main():
     with balance:
         st.subheader("Équilibrage des retours")
         st.caption(
-            "Le réglage général se saisit dans le menu latéral. Sélectionne une vanne sur chaque ligne de ce tableau. Le modèle et la méthode de contrôle de la boucle sélectionnée se règlent sous le tableau."
+            "Une seule vanne équipe le retour de cette boucle. Sélectionner son modèle sur la ligne ci-dessous."
+            if single_return(p) else "Le réglage général se saisit dans le menu latéral. Sélectionne une vanne sur chaque ligne de ce tableau. Le modèle et la méthode de contrôle de la boucle sélectionnée se règlent sous le tableau."
         )
-        if d:
+        if d and not single_return(p):
             common = d["settings"][0]
             with st.container(border=True):
                 st.markdown("**Retour général**")
@@ -4383,7 +4685,7 @@ def main():
         parents = {x["parent"] for x in nodes}
         terminals = [x for x in nodes if x["id"] not in parents]
         results_by_id = (
-            {branch["id"]: line for branch, line in zip(d["branches"], d["settings"][1:])} if d else {}
+            {branch["id"]: line for branch, line in zip(d["branches"], d["settings"][-len(d["branches"]):])} if d else {}
         )
         if terminals:
             active = next((x for x in terminals if x["id"] == state.selection), terminals[0])
@@ -4393,7 +4695,7 @@ def main():
             )
             widths = [1.6, 3.2, 1, 1, 1.1, 1.5, 1.1]
             for col, title in zip(
-                st.columns(widths), ["Boucle", "Vanne et DN", "l/h", "kPa", "Kv cible", "Réglage", "Détail"]
+                st.columns(widths), ["Retour", "Vanne et DN", "l/h", "kPa", "Kv cible", "Réglage", "Détail"]
             ):
                 col.markdown("**" + title + "**")
             for branch in terminals:
@@ -4401,7 +4703,7 @@ def main():
                 vb = branch["valve"]
                 row = results_by_id.get(bid)
                 cols = st.columns(widths, vertical_alignment="center")
-                cols[0].text(("• " if bid == active["id"] else "") + branch["name"])
+                cols[0].text(("• " if bid == active["id"] else "") + ("Retour unique" if single_return(p) else branch["name"]))
                 with cols[1]:
                     choose_model(vb, bid + "van", "Vanne de " + branch["name"], node=bid)
                 for col, key, prec in zip(cols[2:5], ["q", "dp", "kv"], [1, 3, 4]):
@@ -4425,7 +4727,7 @@ def main():
             sv = active["valve"]
             with st.container(border=True):
                 st.subheader("Boucle sélectionnée")
-                st.text(active["name"])
+                st.text("Retour unique" if single_return(p) else active["name"])
                 with focus_zone(vid + "van", "detail"):
                     st.button(
                         "Revoir le modèle",
@@ -4442,7 +4744,7 @@ def main():
                 rec = results_by_id.get(vid)
                 if rec:
                     show_valve_result(rec)
-                valve_details(sv, vid + "van")
+                valve_details(sv, vid + "van", rec["q"] if rec else None)
                 if len(terminals) > 1 and sv["kind"] != MISSING:
                     st.divider()
                     st.caption(
