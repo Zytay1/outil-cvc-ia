@@ -16,7 +16,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.4.1"
+VERSION = "2.5.0"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -77,14 +77,6 @@ class Finding(str):
         obj.scope = scope or node or "p"
         obj.tip = tip
         return obj
-
-
-def curve_checked(raw, node):
-    try:
-        return curve(raw)
-    except InputError as exc:
-        msg = Finding(str(exc), "turns", node, node + "van")
-        raise InputError(msg) from exc
 
 
 def valve_field(v):
@@ -196,8 +188,303 @@ def pipe(L=15.0, mat=CU, size=AUTO):
     )
 
 
-def valve():
-    return dict(kind=MISSING, name="", source="", kv=0.0, turns="", passage=0.0, setting=55.0)
+# Les données du constructeur sont embarquées pour le fonctionnement hors ligne.
+TANK, PLATE, MANUAL = "Ballon ECS", "Échangeur à plaques", "Autre production • saisie directe"
+KNOWN, DIRECT, DESIGN = (
+    "Kv effectif connu",
+    "Perte de charge connue (kPa)",
+    "Calcul du Kv sur perte de charge de projet",
+)
+OV = "Oventrop Aquastrom C II 1 mm · DN15"
+STADS = [f"IMI TA STAD-R · DN{n}" for n in (15, 20, 25)]
+THERMS = [f"IMI TA-Therm ZERO · DN{n}" for n in (15, 20)]
+IMI_URL = "https://assets.imi-hydronic.com/Documents/Catalogues/France/PDF_low/"
+OV_URL = "https://aredis-robinetterie.com/wp-content/uploads/2025/01/01115-VANNE-DEQUILIBRAGE-OVENTROP-AQUASTROM-C2-ACS.pdf"
+SOURCES = {
+    OV: OV_URL,
+    **{x: IMI_URL + "STAD-R_FR_low.pdf#page=4" for x in STADS},
+    **{x: IMI_URL + "TA-Therm_ZERO_FR_low.pdf#page=2" for x in THERMS + [TA]},
+}
+# Couples position / Kv. Pour l'Aquastrom la plage recommandée est 1 à 6,5,
+# même si le tableau fournit également la valeur en position 7.
+STATIC_DATA = {
+    OV: (
+        "1658152",
+        "Oventrop 1658152 • V1.0, p. 2-3",
+        1.0,
+        [0.06, 0.10, 0.15, 0.19, 0.23, 0.28, 0.33, 0.38, 0.44, 0.73, 1.35, 1.96],
+        2.63,
+    ),
+    STADS[0]: (
+        "52 873-615",
+        "IMI STAD-R p. 4 et 6",
+        1.0,
+        [0.099, 0.155, 0.277, 0.452, 0.678, 0.962, 1.27],
+        1.27,
+    ),
+    STADS[1]: (
+        "52 873-620",
+        "IMI STAD-R p. 4 et 6",
+        0.5,
+        [0.118, 0.248, 0.447, 0.709, 1.03, 1.34, 1.93, 2.63],
+        2.63,
+    ),
+    STADS[2]: (
+        "52 873-625",
+        "IMI STAD-R p. 4 et 6",
+        0.5,
+        [0.521, 0.728, 1.0, 1.26, 1.81, 2.65, 3.85, 4.91],
+        4.91,
+    ),
+}
+
+
+def valve(model=MISSING):
+    v = dict(
+        kind=MISSING, name="", source="", kv=0.0, turns="", passage=0.0, setting=55.0, preset="", proof=""
+    )
+    if model in STATIC_DATA:
+        article, source, start, values, kvs = STATIC_DATA[model]
+        data = "\n".join(f"{start+j*.5:g};{val:g}" for j, val in enumerate(values))
+        v.update(
+            kind=STAT,
+            preset=model,
+            name=f"{model} • {article}",
+            source=source,
+            kv=kvs,
+            turns=data,
+            passage=1.0 if model == OV else 0.0,
+        )
+    elif model in THERMS:
+        article = ("52 820-015", "52 820-020")[THERMS.index(model)]
+        v.update(
+            kind=TA, preset=model, name=f"{model} • {article}", source="IMI TA-Therm ZERO p. 2 et 6", kv=0.30
+        )
+    elif model in (STAT, THERM, TA):
+        v.update(kind=model)
+    else:
+        require(model == MISSING, "Modèle inconnu.")
+    return v
+
+
+def check_valve(v, common=False):
+    require(
+        v["kind"] in ((STAT, MISSING) if common else (MISSING, STAT, THERM, TA)),
+        "Type de vanne incompatible.",
+    )
+    if v["preset"]:
+        require(v["preset"] in STATIC_DATA or v["preset"] in THERMS, "Référence de vanne inconnue.")
+        fixed = valve(v["preset"])
+        for key in ("kind", "name", "source", "kv", "turns", "passage"):
+            if key == "passage" and v["preset"] in STADS:
+                continue
+            require(v[key] == fixed[key], "Données constructeur modifiées. Utiliser une vanne personnalisée.")
+
+
+def valve_label(v):
+    return v["name"] if v["preset"] else (TA if v["kind"] == TA else v["name"] or v["kind"])
+
+
+def valve_source(v):
+    src = "IMI TA-Therm ZERO p. 2" if v["kind"] == TA else v["source"].strip()
+    if v["preset"] in STADS and v["proof"].strip():
+        src += " • 1 mm : " + v["proof"].strip()
+    return src or "—"
+
+
+def useful_kv(v):
+    if v["kind"] == TA:
+        return 0.30
+    if v["preset"] == OV:
+        return STATIC_DATA[OV][3][-1]
+    return v["kv"]
+
+
+def extra_settings():
+    return dict(
+        prod_mode=MANUAL,
+        tank_dp=0.0,
+        plate_dp=None,
+        plate_q=None,
+        prod_note="",
+        plate_note="",
+        manual_note="",
+        general_mode=KNOWN,
+        general_dp=None,
+        design_dp=None,
+        general_valve=valve(),
+    )
+
+
+def copy_valves(p, source):
+    parents = {n["parent"] for n in p["nodes"]}
+    leaves = [n for n in p["nodes"] if n["id"] not in parents]
+    ref = next((x["valve"] for x in leaves if x["id"] == source), None)
+    require(ref and ref["kind"] != MISSING, "Choisir une vanne sur une boucle terminale.")
+    for n in leaves:
+        if n["id"] != source:
+            n["valve"] = deepcopy(ref)
+    return len(leaves)
+
+
+def prod_key(p):
+    return {TANK: "prod_note", PLATE: "plate_note", MANUAL: "manual_note"}[p["prod_mode"]]
+
+
+def common_losses(p, total, limits, warnings):
+    """Le débit total est exprimé en l/h. Les pertes sont en kPa."""
+    mode = p["prod_mode"]
+    k = {MANUAL: "generator", TANK: "tank_dp", PLATE: "plate_dp"}[mode]
+    dp = p[k]
+    require(dp is None or dp >= 0, Finding("La perte de production doit être positive ou nulle.", k))
+    note = mode
+    if dp is None:
+        limits.append(Finding("Perte de production inconnue. HMT complète indisponible.", k))
+    if mode == PLATE:
+        q = p["plate_q"]
+        require(
+            q is None or q > 0, Finding("Le débit constructeur doit être strictement positif.", "plate_q")
+        )
+        require(
+            dp is None or dp > 0,
+            Finding("La perte de l’échangeur doit être strictement positive.", "plate_dp"),
+        )
+        note += f" • {fmt(dp,3)} kPa à {fmt(q,2)} l/h"
+        if q is None:
+            limits.append(Finding("Débit de référence de l’échangeur manquant. HMT incomplète.", "plate_q"))
+            dp = None
+        elif dp is not None:
+            require(total / q < 1e100, Finding("Débit de référence trop faible.", "plate_q"))
+            dp *= (total / q) ** 2
+            require(
+                math.isfinite(dp) and dp > 0,
+                Finding("Vérifier le point de référence de l’échangeur.", "plate_q"),
+            )
+            if not math.isclose(q, total, rel_tol=1e-6):
+                warnings.append(
+                    Finding(
+                        "Échangeur • perte estimée selon le carré du débit. Vérifier la courbe constructeur et le débit réellement traversant.",
+                        "plate_q",
+                    )
+                )
+    if mode == TANK and dp == 0:
+        note += " • perte sanitaire supposée négligeable"
+        if not p["prod_note"].strip():
+            warnings.append(
+                Finding(
+                    "Ballon • confirmer la perte sanitaire négligeable au débit retenu.",
+                    "prod_note",
+                    tip="Documenter le raccordement ou indiquer la perte constructeur côté sanitaire.",
+                )
+            )
+    method = p["general_mode"]
+    key = {KNOWN: "general_kv", DIRECT: "general_dp", DESIGN: "design_dp"}[method]
+    value = p[key]
+    kv = loss = None
+    if value is None:
+        limits.append(
+            Finding(
+                "Réglage du retour général à compléter. HMT complète indisponible.",
+                key,
+                tip="La vanne générale est traversée par le débit total. Choisir le mode de saisie correspondant aux données disponibles.",
+            )
+        )
+    elif method == KNOWN:
+        require(value >= 0.001, Finding("Kv général invalide.", key))
+        kv = value
+        loss = kv_loss(total, kv)
+    else:
+        require(
+            value > 0 or (method == DIRECT and value == 0),
+            Finding("La perte de projet doit être positive. Vérifier la valeur en kPa.", key),
+        )
+        loss = value
+        if loss:
+            kv = total / 1000 * math.sqrt(100 / loss)
+            require(math.isfinite(kv) and kv > 0, Finding("Valeur en kPa hors plage de calcul.", key))
+    return dp, note, loss, kv
+
+
+def static_setting(v, kv, name, node, issues, limits):
+    """Tours documentés, estimation et statut. Aucune extrapolation."""
+    scope = node + "van" if node else "common"
+
+    def finding(text, field):
+        return Finding(name + " — " + text, field, node, scope)
+
+    def invalid(text, field):
+        issues.append(finding(text, field))
+        return None, None, "Hors plage"
+
+    field = "kind" if v["preset"] else "turns"
+    require(v["passage"] >= 0, finding("Ouverture minimale négative.", "passage"))
+    if kv is None:
+        return None, None, "Donnée manquante"
+    if kv > useful_kv(v) + EPS:
+        return invalid("Kv requis supérieur à la plage utile. Revoir la vanne ou la perte de projet.", "kind")
+    if not v["turns"].strip():
+        limits.append(
+            finding(
+                "tours indisponibles. Fournir la courbe, la source et le seuil de passage de 1 mm.",
+                valve_field(v),
+            )
+        )
+        return None, None, "Courbe à fournir"
+    try:
+        pts = curve(v["turns"])
+    except InputError as exc:
+        raise InputError(finding(str(exc), field)) from exc
+    require(pts[-1][1] <= v["kv"] + EPS, finding("Courbe supérieure au Kvs.", field))
+    pos = interp(kv, [(y, x) for x, y in pts])
+    target = None
+    if (
+        v["passage"] <= 0
+        or not v["source"].strip()
+        or not v["name"].strip()
+        or (v["preset"] in STADS and not v["proof"].strip())
+    ):
+        target = valve_field(v)
+        if v["preset"] in STADS:
+            target = "passage" if v["passage"] <= 0 else "proof"
+        limits.append(
+            finding(
+                "tours indisponibles pour le chantier. Documenter le seuil de 1 mm, le modèle et la source.",
+                target,
+            )
+        )
+    if pos is None:
+        return invalid("Kv hors plage documentée. Vérifier le modèle et la courbe.", field)
+    if v["passage"] > 0 and pos + EPS < v["passage"]:
+        return invalid(
+            "Réglage inférieur au passage minimal de 1 mm.", "kind" if v["preset"] == OV else "passage"
+        )
+    if target:
+        return (
+            None,
+            pos,
+            "Seuil 1 mm à vérifier" if target in ("passage", "proof") else "Référence à compléter",
+        )
+    return pos, None, "Préréglage calculé"
+
+
+def setting_record(label, v, q, dp, kv, turns, estimate, status):
+    istherm = v["kind"] in (TA, THERM)
+    if istherm:
+        setting = fmt(v["setting"], 1) + " °C"
+    elif turns is not None:
+        setting = fmt(turns, 1 if v["preset"] == OV else 3) + " tr"
+    else:
+        setting = "—"
+    return dict(
+        label=label,
+        model=valve_label(v),
+        q=q,
+        dp=dp,
+        kv=kv,
+        setting=setting,
+        status=status,
+        estimate=estimate,
+    )
 
 
 def accessory():
@@ -241,7 +528,8 @@ def segment(name, parent="", L=15.0, mat=CU):
 
 def project():
     return dict(
-        schema=4,
+        schema=5,
+        **extra_settings(),
         title="Nouvelle étude",
         number="",
         address="",
@@ -288,6 +576,23 @@ def demonstration():
             n["fixtures"].update({"Évier": 0, "Baignoire ≤ 150 l": 2})
         n["valve"].update(kind=STAT, name="Exemple statique", kv=1.5)
         p["nodes"].append(n)
+    return p
+
+
+def example_with_settings():
+    p = demonstration()
+    p.update(
+        general_mode=DESIGN,
+        design_dp=5.0,
+        general_valve=valve(OV),
+        general_kv=None,
+        prod_mode=TANK,
+        prod_note="Ballon à retour direct, hypothèse de démonstration.",
+        generator=None,
+        notes="Exemple fictif • perte de 5 kPa retenue sur le retour commun pour illustrer le calcul du Kv. Revoir les hypothèses pour chaque opération.",
+    )
+    for n in p["nodes"][1:]:
+        n["valve"] = valve(OV)
     return p
 
 
@@ -372,10 +677,15 @@ def validate_schema(data):
 
     check(data, project(), "étude")
     require(
-        data["schema"] == 4 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
+        data["schema"] == 5 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
         "Version ou mode inconnu.",
     )
     require(data["nodes"], "Étude vide.")
+    require(
+        data["prod_mode"] in (TANK, PLATE, MANUAL) and data["general_mode"] in (KNOWN, DIRECT, DESIGN),
+        "Mode de production ou de réglage inconnu.",
+    )
+    check_valve(data["general_valve"], True)
     for n in data["nodes"]:
         for s in ("a", "r"):
             b = n[s]
@@ -385,7 +695,7 @@ def validate_schema(data):
                 and b["size"] in [AUTO, UNSET, FREE, *labels(b["mat"])],
                 "Tube incompatible avec le matériau.",
             )
-        require(n["valve"]["kind"] in (MISSING, STAT, THERM, TA), "Type de vanne inconnu.")
+        check_valve(n["valve"])
         for a in n["equipment"]:
             require(a["side"] in SIDES and a["loss_mode"] in LOSS_MODES, "Position d’accessoire inconnue.")
     return data
@@ -425,6 +735,19 @@ def migrate(data):
         for key in ("pump", "pump_curve", "catalog"):
             data.pop(key, None)
         data.update(schema=4, loop_only=False)
+    if isinstance(data, dict) and data.get("schema") == 4:
+        data = deepcopy(data)
+        require(not set(data).intersection(extra_settings()), "Données de production V4 incohérentes.")
+        data.update(schema=5, **extra_settings())
+        try:
+            for n in data["nodes"]:
+                require(
+                    isinstance(n["valve"], dict) and not {"preset", "proof"}.intersection(n["valve"]),
+                    "Vanne V4 invalide.",
+                )
+                n["valve"].update(preset="", proof="")
+        except (KeyError, TypeError) as err:
+            raise InputError("Sauvegarde V4 incomplète.") from err
     return validate_schema(data)
 
 
@@ -650,12 +973,6 @@ def compute(p):
         Finding("Échange extérieur ou majoration invalide.", "he" if not 0 < p["he"] <= 200 else "margin"),
     )
     require(
-        p["generator"] is None or p["generator"] >= 0, Finding("Perte de production négative.", "generator")
-    )
-    require(
-        p["general_kv"] is None or p["general_kv"] >= 0.001, Finding("Kv général invalide.", "general_kv")
-    )
-    require(
         0.2 <= p["vmax_col"] < 1 and 0 <= p["j_col"] <= 5000,
         Finding(
             "Critères du collecteur invalides. Vitesse de 0,2 à moins de 1 m/s et perte de 0 à 5 000 Pa/m.",
@@ -695,16 +1012,6 @@ def compute(p):
                     tip="Vérifie la liste de toute l’installation et la température maximale prévue à chaque point avant de confirmer.",
                 )
             )
-    if p["generator"] is None:
-        limits.append(Finding("Perte de production inconnue. HMT complète indisponible.", "generator"))
-    if p["general_kv"] is None:
-        limits.append(
-            Finding(
-                "Organe de réglage général du retour non documenté. HMT complète indisponible.",
-                "general_kv",
-                tip="Renseigner le Kv effectif au réglage retenu sur le retour commun.",
-            )
-        )
     for i, n in N.items():
         name = n["name"] + " — "
         require(0 <= n["q"] <= 1e6, Finding(name + "débit de retour invalide.", "q", i))
@@ -1183,7 +1490,7 @@ def compute(p):
         kind = v["kind"]
         msg = n["name"] + " — "
         network = math.fsum(dp[i] for i in paths[j])
-        kval = 0.3 if kind == TA else v["kv"]
+        kval = useful_kv(v)
         if kind == MISSING:
             limits.append(
                 Finding(
@@ -1258,68 +1565,77 @@ def compute(p):
         )
     critical = max(circuits, key=lambda b: b["need"])
     base = critical["need"]
+    production, prod_desc, general, gkv = common_losses(p, total, limits, warnings)
+    gv = p["general_valve"]
+    gt = ge = None
+    gs = "Kv calculé" if p["general_mode"] == DESIGN else "Donnée de projet"
+    if general is None:
+        gs = "À compléter"
+    if gv["kind"] == STAT:
+        require(0 <= gv["kv"] <= 100000, Finding("Kvs général hors plage.", "kv", "", "common"))
+        if gv["kv"] <= 0:
+            limits.append(
+                Finding("Retour général — Kvs à préciser pour déterminer les tours.", "kv", "", "common")
+            )
+            gs = "Kvs à préciser"
+        elif general == 0:
+            issues.append(
+                Finding(
+                    "Une vanne de réglage traversée par un débit positif ne peut pas avoir une perte nulle.",
+                    "general_dp",
+                )
+            )
+            gs = "Perte incohérente"
+        else:
+            gt, ge, gs = static_setting(gv, gkv, "Retour général", "", issues, limits)
+    settings = [setting_record("Retour général", gv, total, general, gkv, gt, ge, gs)]
+    if gv["kind"] == MISSING:
+        settings[0]["model"] = "Sans modèle indiqué"
+        if general == 0:
+            limits.append(
+                Finding(
+                    "Perte générale nulle. Justifier la configuration et vérifier le réglage du retour commun.",
+                    "general_dp",
+                )
+            )
+            settings[0]["status"] = "À justifier"
     for row in circuits:
         j = row["id"]
         v = N[j]["valve"]
         msg = N[j]["name"] + " — "
-        if not has_valves:
-            continue
-        avail = base - row["network"]
-        require(
-            avail > 0, Finding(msg + "perte de réglage sous la résolution numérique.", "kind", j, j + "van")
-        )
-        row["available"] = avail
-        row["kv"] = row["q"] / 1000 * math.sqrt(100 / avail)
-        if v["kind"] == STAT:
-            require(v["passage"] >= 0, Finding(msg + "ouverture minimale négative.", "passage", j, j + "van"))
-            if (
-                not v["turns"].strip()
-                or v["passage"] <= 0
-                or not v["source"].strip()
-                or not v["name"].strip()
-            ):
-                limits.append(
-                    Finding(
-                        msg + "tours indisponibles. Fournir courbe Kv, source et seuil de passage de 1 mm.",
-                        valve_field(v),
-                        j,
-                        j + "van",
-                        "Compléter la courbe tours et Kv, la source et le seuil documenté pour un passage de 1 mm.",
-                    )
-                )
+        estimate = None
+        status = "Vanne à choisir" if v["kind"] == MISSING else "Réseau incomplet"
+        if has_valves:
+            avail = base - row["network"]
+            require(
+                avail > 0,
+                Finding(msg + "perte de réglage sous la résolution numérique.", "kind", j, j + "van"),
+            )
+            row["available"] = avail
+            row["kv"] = row["q"] / 1000 * math.sqrt(100 / avail)
+            if v["kind"] == STAT:
+                row["turns"], estimate, status = static_setting(v, row["kv"], row["name"], j, issues, limits)
             else:
-                pts = curve_checked(v["turns"], j)
-                require(
-                    pts[-1][1] <= v["kv"] + EPS,
-                    Finding(msg + "courbe supérieure au Kvs.", "turns", j, j + "van"),
-                )
-                turns = interp(row["kv"], [(y, x) for x, y in pts])
-                if turns is None or turns < v["passage"] - EPS:
-                    issues.append(
+                status = "Consigne à vérifier"
+                if avail > row["minimum"] + 0.01:
+                    warnings.append(
                         Finding(
-                            msg + "réglage hors plage documentée ou passage inférieur au minimum.",
-                            "turns",
+                            msg
+                            + "pression excédentaire sur thermostatique. Vérifier le point de fonctionnement.",
+                            "setting" if v["kind"] == TA else "kv",
                             j,
                             j + "van",
-                            "Vérifier la plage de la courbe et l’ouverture minimale documentée.",
                         )
                     )
-                else:
-                    row["turns"] = turns
-        elif avail > row["minimum"] + 0.01:
-            warnings.append(
-                Finding(
-                    msg + "pression excédentaire sur thermostatique. Vérifier le point de fonctionnement.",
-                    "setting" if v["kind"] == TA else "kv",
-                    j,
-                    j + "van",
-                )
+        settings.append(
+            setting_record(
+                row["name"], v, row["q"], row["available"], row["kv"], row["turns"], estimate, status
             )
-    general = kv_loss(total, p["general_kv"]) if p["general_kv"] else None
+        )
     h = (
         None
-        if not has_valves or general is None or p["generator"] is None
-        else (base + general + p["generator"] + p["common_dp"]) / G
+        if not has_valves or general is None or production is None
+        else (base + general + production + p["common_dp"]) / G
     )
     if p["target"] - back[cold] > 1e-6:
         limits.append(Finding("Consigne thermique non satisfaite avec les valeurs imposées.", "target"))
@@ -1335,6 +1651,11 @@ def compute(p):
         critical=critical["name"],
         network=max(b["network"] for b in circuits),
         general=general,
+        general_kv=gkv,
+        general_turns=gt,
+        production=production,
+        prod_desc=prod_desc,
+        settings=settings,
         critical_id=critical["id"],
         issues=issues,
         warnings=warnings,
@@ -1441,7 +1762,7 @@ def tables(p, d):
     )
     add(
         "Équilibrage des chemins",
-        "Boucle|Organe|l/h|Réseau kPa|Vanne réf. kPa|Disponible kPa|Kv cible|Tours",
+        "Boucle|Organe|l/h|Réseau kPa|Vanne réf. kPa|Disponible kPa|Kv cible|Tours théoriques",
         [
             [
                 x["name"],
@@ -1566,15 +1887,31 @@ def tables(p, d):
         [
             [
                 x["name"],
-                TA if v["kind"] == TA else v["name"] or v["kind"],
+                valve_label(v),
                 fmt(0.3 if v["kind"] == TA else v["kv"] or None, 4),
                 fmt(v["setting"] if v["kind"] in (TA, THERM) else None),
                 fmt(x["temp"]),
                 fmt(v["passage"] or None if v["kind"] == STAT else None),
-                "Notice IMI p. 2" if v["kind"] == TA else v["source"] or "—",
+                valve_source(v),
             ]
             for x in d["branches"]
             for v in [N[x["id"]]["valve"]]
+        ],
+    )
+    add(
+        "Réglages de chantier",
+        "Circuit|Vanne|l/h|PdC kPa|Kv cible ou connu|Préréglage|État",
+        [
+            [
+                s["label"],
+                s["model"],
+                fmt(s["q"], 1),
+                fmt(s["dp"], 3),
+                fmt(s["kv"], 4),
+                s["setting"],
+                s["status"],
+            ]
+            for s in d["settings"]
         ],
     )
     return groups
@@ -1627,8 +1964,8 @@ def pressure_breakdown(p, d):
     costs = [
         ("Réseau aller et retour", "Somme des tronçons du chemin retenu", subtotal),
         ("Vanne terminale", branch["name"], branch["minimum"] if branch["kind"] != MISSING else None),
-        ("Réglage général", "Kv effectif " + fmt(p["general_kv"], 3), d["general"]),
-        ("Production ECS", "Perte saisie au point étudié", p["generator"]),
+        ("Réglage général", p["general_mode"] + " • Kv " + fmt(d["general_kv"], 4), d["general"]),
+        ("Production ECS", d["prod_desc"], d["production"]),
         ("Autres pertes communes", "Hors postes précédents", p["common_dp"]),
     ]
     if d["hmt"] is not None:
@@ -2050,8 +2387,11 @@ def pdf_export(p, d, detailed=True):
         True,
     )
     line(
-        f"Perte de production {fmt(p['generator'])} kPa. Kv général {fmt(p['general_kv'],3)}. Perte de réglage général {fmt(d['general'])} kPa. Autres pertes communes {fmt(p['common_dp'])} kPa."
+        f"Perte de production {fmt(d['production'])} kPa. Kv général {fmt(d['general_kv'],3)}. Perte de réglage général {fmt(d['general'])} kPa. Autres pertes communes {fmt(p['common_dp'])} kPa."
     )
+    line(d["prod_desc"] + "   /   " + p["general_mode"], 9)
+    if p[prod_key(p)].strip():
+        line("Justificatif de production • " + p[prod_key(p)], 9)
     line(scope_text(p), 10, True, green)
     line(
         f"Échange extérieur {fmt(p['he'])} W/(m².K). Majoration sur pertes linéaires {fmt(p['margin'])} %. Collecteur retour limité à {fmt(p['vmax_col'],3)} m/s. Critère de perte {fmt(p['j_col'])+' Pa/m' if p['j_col'] else 'désactivé'}."
@@ -2143,15 +2483,58 @@ def pdf_export(p, d, detailed=True):
         tab(title, headers, rows)
     story.append(PageBreak())
     line("Pertes de charge et équilibrage", 16, True)
-    for title, headers, rows in groups[3:5] + groups[-1:]:
+    for title, headers, rows in groups[3:5] + groups[-2:-1]:
         tab(title, headers, rows)
+    story.append(PageBreak())
+    line("Fiche de réglage chantier", 16, True)
     line(
-        "Le Kv cible correspond au débit de la boucle et à la pression disponible. Les tours ne sont indiqués que si les données de réglage le permettent.",
+        p["title"] + "   /   " + p["number"] + "   /   Ind. " + p["index"] + "   /   " + p["day"],
+        10,
+        True,
+        green,
+    )
+    if d["issues"] or d["limits"]:
+        line("DOCUMENT PROVISOIRE • Lever les écarts et réserves avant tout réglage.", 11, True, red)
+    line(
+        "Débit de circulation sans puisage. La première ligne concerne uniquement le retour commun. Les autres lignes concernent les retours des boucles terminales.",
         9,
+    )
+    tab(*groups[-1])
+    gv = p["general_valve"]
+    if gv["kind"] == STAT:
+        line(
+            "Vanne générale • "
+            + valve_label(gv)
+            + "   /   Kvs "
+            + fmt(gv["kv"], 3)
+            + "   /   Seuil 1 mm en tours "
+            + fmt(gv["passage"] or None, 3)
+            + "   /   "
+            + valve_source(gv),
+            9,
+        )
+    line(
+        "Les tours sont interpolés sur la courbe de chaque vanne statique. Un tiret indique un réglage indisponible. Les consignes thermostatiques sont déclarées et doivent être vérifiées sur site. Vérifier le passage de 1 mm et la plage de mesure.",
+        9,
+    )
+    if any(n["valve"]["preset"] == OV for n in p["nodes"]) or gv["preset"] == OV:
+        line(
+            "Oventrop 1658152 • plage de 1 à 6,5 tours. Kv maximal de calcul 1,96. Les préréglages sont arrondis au dixième de tour sur cette fiche. Contrôler le débit après réglage.",
+            9,
+        )
+    if p["prod_mode"] == PLATE:
+        line(
+            "Échangeur côté sanitaire • perte estimée = perte de référence × (débit total / débit de référence)². Vérifier le point de fonctionnement sur la courbe constructeur.",
+            9,
+        )
+    tab(
+        "Relevés de mise en service",
+        ["Circuit", "Débit mesuré (l/h)", "Retour (°C)", "Réglage final", "Date et visa"],
+        [[s["label"], "", "", "", ""] for s in d["settings"]],
     )
     story.append(PageBreak())
     line("Hypothèses et données du projet", 16, True)
-    for title, headers, rows in groups[5:-1]:
+    for title, headers, rows in groups[5:-2]:
         if title == "Antennes non bouclées":
             line(scope_text(p), 10, True, green)
             line(
@@ -3029,13 +3412,14 @@ def main():
     state = st.session_state
 
     def replace(data, select=None):
+        state.pop("valve_choices", None)
         state.study = data
         state.selection = select or data["nodes"][0]["id"]
         state.generation = uid()
 
     if "study" not in state:
-        replace(demonstration())
-    elif state.study.get("schema") in (2, 3):
+        replace(example_with_settings())
+    elif state.study.get("schema") in (2, 3, 4):
         replace(migrate(state.study), state.get("selection"))
         state.pop("hydro_undo", None)
     if "message" in state:
@@ -3125,7 +3509,14 @@ def main():
                 state[keyw] = obj[key]
                 state.message = "Saisie numérique hors domaine. La valeur précédente est conservée."
                 return
-            if value is None and key not in ("general_kv", "generator"):
+            if value is None and key not in (
+                "general_kv",
+                "generator",
+                "plate_dp",
+                "plate_q",
+                "general_dp",
+                "design_dp",
+            ):
                 state[keyw] = obj[key]
                 state.message = "Le champ ne peut pas être vide. La valeur précédente est conservée."
                 return
@@ -3153,6 +3544,15 @@ def main():
         elif isinstance(v, str):
             st.text_input(label, value=v, max_chars=300, **kw)
         elif type(v) is int and key not in (
+            "tank_dp",
+            "generator",
+            "general_kv",
+            "plate_dp",
+            "plate_q",
+            "design_dp",
+            "general_dp",
+            "passage",
+            "setting",
             "length",
             "diameter",
             "temp",
@@ -3214,6 +3614,127 @@ def main():
             return "Production"
         return next((n["name"] + " · " + i[:4] for n in nodes if n["id"] == i), "Parent absent")
 
+    def choose_model(v, scope, label, common=False, intermediate=False, node=""):
+        current = v["preset"] or v["kind"]
+        options = [MISSING, OV, *STADS, STAT]
+        if not common:
+            options.extend([*THERMS, THERM])
+        if current == TA:
+            options.append(TA)
+        if intermediate:
+            options = list(dict.fromkeys([MISSING, current]))
+
+        def shown(x):
+            return {
+                MISSING: "Sans modèle • Kv ou kPa seuls" if common else "Choisir une vanne",
+                STAT: "Statique personnalisée",
+                THERM: "Thermostatique personnalisée",
+            }.get(x, x)
+
+        key = k(scope + "-model")
+
+        def update_valve():
+            selected = state[key]
+            if selected == current:
+                return
+            # Rétablir uniquement les données de la même référence.
+            store = state.setdefault("valve_choices", {})
+            store[(prefix, scope, current)] = deepcopy(v)
+            replacement = deepcopy(store.get((prefix, scope, selected), valve(selected)))
+            v.clear()
+            v.update(replacement)
+            for attr in v:
+                state.pop(k(scope + "-" + attr), None)
+            if node and not intermediate:
+                state.selection = node
+                state[k("node")] = node
+                state[k("tap_node")] = node
+
+        with focus_zone(scope, "kind"):
+            st.selectbox(
+                label,
+                options,
+                index=options.index(current),
+                format_func=shown,
+                key=key,
+                on_change=update_valve,
+                label_visibility="visible" if common or intermediate else "collapsed",
+            )
+
+    def valve_details(v, scope):
+        family = v["kind"]
+        model = v["preset"]
+        if family == MISSING:
+            st.caption("Sélectionne un modèle ou une vanne personnalisée.")
+            return
+        if model or family == TA:
+            st.text(valve_label(v))
+            st.markdown("[Ouvrir la fiche technique](" + SOURCES[model or TA] + ")")
+        else:
+            field(v, "name", "Référence exacte et DN", scope)
+            field(
+                v,
+                "kv",
+                "Kvs à pleine ouverture" if family == STAT else "Kv effectif à la consigne",
+                scope,
+                step=0.001,
+                help="Coefficient constructeur en m³/h pour 1 bar.",
+            )
+            field(v, "source", "Source de la caractéristique", scope)
+        if family == STAT:
+            if model:
+                st.caption("Kvs " + fmt(v["kv"], 3) + " • " + v["source"])
+                with st.expander("Courbe constructeur • tours et Kv"):
+                    st.dataframe(
+                        [{"Tours": t, "Kv": kv} for t, kv in curve(v["turns"])],
+                        hide_index=True,
+                        width="stretch",
+                    )
+            else:
+                field(
+                    v,
+                    "turns",
+                    "Tours et Kv • une paire par ligne",
+                    scope,
+                    kind="memo",
+                    help="Format tours;Kv. Exemple de syntaxe 2;0,35. Fournir au moins deux points croissants issus de la même fiche.",
+                )
+            if model == OV:
+                st.caption(
+                    "Plage recommandée de 1 à 6,5 tours. Passage de 1 mm retenu dès 1 tour. Kv utile maximal de 1,96. Affichage au dixième de tour. Vérifier le débit sur site."
+                )
+            else:
+                if model in STADS:
+                    st.caption(
+                        "La fiche Kv ne confirme pas le passage de 1 mm. Les tours restent estimatifs jusqu’à justification du seuil."
+                    )
+                field(
+                    v,
+                    "passage",
+                    "Ouverture minimale pour 1 mm de passage (tours)",
+                    scope,
+                    step=0.01,
+                    help="Laisser 0 si le seuil constructeur est inconnu. Un millimètre ne correspond pas nécessairement à un tour.",
+                )
+                if model in STADS:
+                    field(v, "proof", "Justificatif du passage de 1 mm", scope)
+        else:
+            field(v, "setting", "Consigne de la vanne (°C)", scope, step=0.5)
+            if family == TA:
+                st.caption(
+                    "Kv nominal 0,30 au préréglage. Plage 35 à 80 °C. Vérifier le point réel sur la notice."
+                )
+            st.caption("Commande thermostatique • pas de réglage manuel en tours. Modulation hors calcul.")
+
+    def show_valve_result(s):
+        st.write("**" + s["setting"] + "** · " + s["status"])
+        if s["estimate"] is not None:
+            st.caption(
+                "Estimation théorique de "
+                + fmt(s["estimate"], 3)
+                + " tour(s). Justificatif manquant, ne pas appliquer sur chantier."
+            )
+
     with st.sidebar:
         st.title("HydroECS")
         st.caption("RIHET    /    Outil BE   •   " + VERSION)
@@ -3237,7 +3758,7 @@ def main():
                     else:
                         data = {
                             "Étude vierge": project,
-                            "Exemple 3 colonnes": demonstration,
+                            "Exemple 3 colonnes": example_with_settings,
                             "Trame Vitré à compléter": vitre,
                         }[src]()
                     state.pop("hydro_undo", None)
@@ -3270,14 +3791,52 @@ def main():
                 "Majoration linéaire (%)",
                 help="Appliquée aux tubes en plus des pertes détaillées. Éviter les doubles comptes.",
             )
-        st.subheader("Production et retour commun")
-        field(
-            p,
-            "generator",
-            "Perte production au point étudié (kPa)",
-            help="Au débit réellement traversant. Saisir zéro uniquement si justifié.",
+        st.subheader("Production ECS")
+        field(p, "prod_mode", "Type de production ECS", options=[TANK, PLATE, MANUAL])
+        if p["prod_mode"] == TANK:
+            field(p, "tank_dp", "Perte du ballon côté sanitaire (kPa)", step=0.1)
+            st.caption(
+                "0 kPa proposé si le passage par le ballon est négligeable. Exclure le serpentin primaire."
+            )
+        elif p["prod_mode"] == PLATE:
+            field(p, "plate_dp", "Perte constructeur côté ECS (kPa)", step=0.1)
+            field(p, "plate_q", "Débit de référence (l/h)", step=10.0)
+            st.caption(
+                "Estimation par le carré du rapport des débits. Le calcul suppose que tout le retour traverse l’échangeur. Pour un débit partiel ou une courbe différente, utiliser la saisie directe."
+            )
+        else:
+            field(
+                p,
+                "generator",
+                "Perte sanitaire au débit de bouclage (kPa)",
+                help="Perte de charge de la production au débit réellement traversant. Saisir zéro uniquement si justifié.",
+            )
+        field(p, prod_key(p), "Référence ou justification de production")
+        st.subheader("Équilibrage général")
+        st.caption(
+            "Une seule vanne sur le retour commun. Ne pas la compter dans les accessoires ou sur une boucle."
         )
-        field(p, "general_kv", "Kv effectif du réglage général", step=0.01)
+        field(p, "general_mode", "Donnée disponible", options=[DIRECT, KNOWN, DESIGN])
+        if p["general_mode"] == KNOWN:
+            field(
+                p,
+                "general_kv",
+                "Kv effectif au réglage retenu",
+                step=0.001,
+                help="Kv correspondant à la position réelle de la vanne générale.",
+            )
+        elif p["general_mode"] == DIRECT:
+            field(p, "general_dp", "Perte de la vanne générale (kPa)", step=0.1)
+            st.caption("Valeur fixe à actualiser si le débit change.")
+        else:
+            field(p, "design_dp", "Perte à créer sur le retour général (kPa)", step=0.1)
+            st.caption(
+                "Le logiciel calcule le Kv cible avec le débit total de bouclage puis les tours si la courbe est disponible."
+            )
+        gv = p["general_valve"]
+        choose_model(gv, "common", "Vanne générale (facultative)", common=True)
+        if gv["kind"] != MISSING:
+            valve_details(gv, "common")
         field(
             p,
             "common_dp",
@@ -3300,6 +3859,18 @@ def main():
             if err.args and isinstance(err.args[0], Finding):
                 message_link(err.args[0], "Corriger", "suspended")
     if d:
+        with st.sidebar:
+            st.caption("Au débit de " + fmt(d["total"], 1) + " l/h")
+            st.write(
+                "Production **"
+                + fmt(d["production"], 3)
+                + " kPa**  •  Retour général **"
+                + fmt(d["general"], 3)
+                + " kPa**"
+            )
+            st.caption(
+                "Kv général " + fmt(d["general_kv"], 4) + "  •  Préréglage " + d["settings"][0]["setting"]
+            )
         for box, (label, val) in zip(
             st.columns(5),
             [
@@ -3407,8 +3978,16 @@ def main():
     except InputError as err:
         st.warning("Synoptique en attente. " + str(err))
 
-    net, ends_tab, plan, results, report, info = st.tabs(
-        ["Tronçons", "Antennes", "Export du synoptique", "Calculs", "Rapports PDF", "Affaire et méthode"]
+    net, balance, ends_tab, plan, results, report, info = st.tabs(
+        [
+            "Tronçons",
+            "Équilibrage",
+            "Antennes",
+            "Export du synoptique",
+            "Calculs",
+            "Rapports PDF",
+            "Affaire et méthode",
+        ]
     )
     with net:
         st.caption(
@@ -3617,48 +4196,25 @@ def main():
             st.caption(
                 f"Appareils locaux : {sum(n['fixtures'].values())}. Pour les petits groupes, voir les coefficients d’usage et l’abaque du guide p. 47."
             )
-        with st.expander("Équilibrage de la boucle", expanded=not parented):
-            v = n["valve"]
-            scope = i + "van"
-            if parented:
-                st.caption(
-                    "Organe terminal réservé aux fins de boucle. Utiliser les accessoires pour les équipements intermédiaires."
+        v = n["valve"]
+        if parented:
+            if v["kind"] != MISSING:
+                choose_model(
+                    v,
+                    i + "van",
+                    "Retirer la vanne de fin de boucle pour ce tronçon intermédiaire",
+                    intermediate=True,
                 )
-            field(
-                v,
-                "kind",
-                "Fonction",
-                scope,
-                options=(
-                    [MISSING, STAT, THERM, TA] if not parented else list(dict.fromkeys([MISSING, v["kind"]]))
-                ),
-            )
-            if v["kind"] != MISSING and not parented:
-                if v["kind"] != TA:
-                    a, b = st.columns([2, 1])
-                    with a:
-                        field(v, "name", "Référence exacte", scope)
-                    with b:
-                        field(
-                            v,
-                            "kv",
-                            "Kvs ouvert" if v["kind"] == STAT else "Kv effectif à la consigne",
-                            scope,
-                            step=0.01,
-                        )
-                    field(v, "source", "Source de la caractéristique", scope)
-                if v["kind"] == STAT:
-                    st.caption(
-                        "La courbe doit décrire la plage utile certifiée. Sans justificatif, seul le Kv cible sera calculé."
-                    )
-                    field(v, "turns", "Tours et Kv, une paire tours;Kv par ligne", scope, kind="memo")
-                    field(v, "passage", "Ouverture minimale pour 1 mm de passage (tours)", scope, step=0.01)
-                else:
-                    field(v, "setting", "Consigne de la vanne (°C)", scope, step=0.5)
-                    if v["kind"] == TA:
-                        st.caption(
-                            "IMI TA-Therm ZERO • Kv 0,30 au préréglage. Plage 35–80 °C. Modulation hors calcul."
-                        )
+            st.caption("Tronçon intermédiaire. Les vannes des retours se règlent dans Équilibrage.")
+        else:
+            with st.container(border=True):
+                st.text("Vanne de cette boucle • " + valve_label(v))
+                st.button(
+                    "Régler cette boucle",
+                    key=k(i + "openbal"),
+                    on_click=go_to,
+                    args=("Vanne de la boucle", "kind", i, i + "van", "Choisir un modèle pour ce retour."),
+                )
         with st.expander("Accessoires du tronçon · Kv ou kPa", expanded=bool(n["equipment"])):
             st.caption(
                 "Quantité en série. Un seul calcul par accessoire. Ne pas ressaisir la même perte dans les singularités ou les pertes communes."
@@ -3711,6 +4267,113 @@ def main():
             if parented:
                 st.caption("Réaffecter les descendants avant suppression.")
 
+    with balance:
+        st.subheader("Équilibrage des retours")
+        st.caption(
+            "Le réglage général se saisit dans le menu latéral. Sélectionne une vanne sur chaque ligne de ce tableau. Le modèle et les données de la boucle sélectionnée sont modifiables sous le tableau."
+        )
+        if d:
+            common = d["settings"][0]
+            with st.container(border=True):
+                st.markdown("**Retour général**")
+                st.text(common["model"])
+                st.caption(
+                    f"Débit total {fmt(d['total'],1)} l/h   •   Perte {fmt(d['general'],3)} kPa   •   Kv {fmt(d['general_kv'],4)}"
+                )
+                show_valve_result(common)
+        parents = {x["parent"] for x in nodes}
+        terminals = [x for x in nodes if x["id"] not in parents]
+        results_by_id = (
+            {branch["id"]: line for branch, line in zip(d["branches"], d["settings"][1:])} if d else {}
+        )
+        if terminals:
+            active = next((x for x in terminals if x["id"] == state.selection), terminals[0])
+            st.markdown("#### Boucles terminales")
+            st.caption(
+                "Le Kv cible est calculé pour équilibrer les chemins. Les pertes indiquées correspondent à la pression disponible sur la vanne. Les consignes en °C sont saisies."
+            )
+            widths = [1.6, 3.2, 1, 1, 1.1, 1.5, 1.1]
+            for col, title in zip(
+                st.columns(widths), ["Boucle", "Vanne et DN", "l/h", "kPa", "Kv cible", "Réglage", "Détail"]
+            ):
+                col.markdown("**" + title + "**")
+            for branch in terminals:
+                bid = branch["id"]
+                vb = branch["valve"]
+                row = results_by_id.get(bid)
+                cols = st.columns(widths, vertical_alignment="center")
+                cols[0].text(("• " if bid == active["id"] else "") + branch["name"])
+                with cols[1]:
+                    choose_model(vb, bid + "van", "Vanne de " + branch["name"], node=bid)
+                for col, key, prec in zip(cols[2:5], ["q", "dp", "kv"], [1, 3, 4]):
+                    col.text(fmt(row[key], prec) if row else "—")
+                cols[5].text(
+                    (row["setting"] if row["setting"] != "—" else row["status"]) if row else "En attente"
+                )
+                cols[6].button(
+                    "Détails",
+                    key=k(bid + "editval"),
+                    on_click=go_to,
+                    args=(
+                        branch["name"],
+                        "detail",
+                        bid,
+                        bid + "van",
+                        "Vérifie les caractéristiques de la vanne sélectionnée.",
+                    ),
+                )
+            vid = active["id"]
+            sv = active["valve"]
+            with st.container(border=True):
+                st.subheader("Boucle sélectionnée")
+                st.text(active["name"])
+                with focus_zone(vid + "van", "detail"):
+                    st.button(
+                        "Revoir le modèle",
+                        key=k(vid + "returnmodel"),
+                        on_click=go_to,
+                        args=(
+                            active["name"],
+                            "kind",
+                            vid,
+                            vid + "van",
+                            "Sélectionne une vanne pour cette boucle.",
+                        ),
+                    )
+                rec = results_by_id.get(vid)
+                if rec:
+                    show_valve_result(rec)
+                valve_details(sv, vid + "van")
+                if len(terminals) > 1 and sv["kind"] != MISSING:
+                    st.divider()
+                    st.caption(
+                        "Recopie le modèle et ses caractéristiques sur les autres retours, y compris la consigne thermostatique. Chaque préréglage statique est recalculé séparément. La vanne générale est conservée."
+                    )
+
+                    def apply_all():
+                        backup = deepcopy(p)
+                        copy_valves(p, vid)
+                        replace(p, vid)
+                        state.hydro_undo = (fingerprint(p), backup, vid)
+                        state.copied_models = len(terminals)
+
+                    st.button(
+                        "Appliquer cette vanne à toutes les boucles",
+                        key=k(vid + "apply"),
+                        on_click=apply_all,
+                        type="primary",
+                    )
+                if "copied_models" in state:
+                    st.success(
+                        f"Modèle appliqué à {state.pop('copied_models')} boucles. Annulation disponible sur le synoptique avant la prochaine modification."
+                    )
+            if d:
+                st.markdown("#### Fiche de réglage chantier")
+                if d["issues"] or d["limits"]:
+                    st.warning("Document provisoire. Lever les écarts et réserves avant tout réglage.")
+                _, headers, lines = tables(p, d)[-1]
+                st.dataframe([dict(zip(headers, row)) for row in lines], width="stretch", hide_index=True)
+                st.caption("Cette fiche et le tableau des relevés sont inclus dans le rapport PDF détaillé.")
     with ends_tab:
         st.subheader("Antennes • du piquage au point de puisage")
         st.markdown(
