@@ -4,6 +4,7 @@ Lancement : streamlit run app.py. Importable sans lancer l'interface.
 
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
 import html
@@ -15,7 +16,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -1374,7 +1375,7 @@ def schematic(p, d):
         return f'<text x="{x}" y="{y}" style="font: {sz}px sans-serif;fill:{col}">{esc(t)}</text>'
 
     svg = [
-        f'<div style="max-height:490px;overflow:auto;background:white;border:1px solid #dfe4ea;border-radius:12px"><svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" style="min-width:{width}px">'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" style="background:white">'
     ]
     for i in order:
         x, y = pos[i]
@@ -1408,7 +1409,19 @@ def schematic(p, d):
             label(x + 10, y + 34, f"{nr} accessoire(s)  ·  {len(n['ends'])} antenne(s)", "#687987", 10)
         )
         svg.append("</g>")
-    return "".join(svg) + "</svg></div>"
+    return "".join(svg) + "</svg>"
+
+
+def diagram_image(svg):
+    """Streamlit 1.68 filtre les balises SVG dans st.html. Conserver le défilement
+    dans un cadre HTML et confier le tracé au lecteur d'images du navigateur.
+    """
+    data = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return (
+        '<div style="max-height:490px;overflow:auto;background:white;border:1px solid #dfe4ea;border-radius:12px">'
+        '<img alt="Synoptique ECS et retour de bouclage" style="display:block;max-width:none;width:auto;height:auto" '
+        f'src="data:image/svg+xml;base64,{data}"></div>'
+    )
 
 
 def diagnostics(p):
@@ -1900,7 +1913,15 @@ def main():
             "Rouge : aller ECS. Vert : retour. Cadre rouge sur le chemin déterminant. Modifier les raccordements dans Tronçons. Défilement horizontal et vertical disponible."
         )
         try:
-            st.html(schematic(p, d))
+            drawing = schematic(p, d)
+            st.html(diagram_image(drawing))
+            st.download_button(
+                "Télécharger le synoptique (SVG)",
+                drawing.encode("utf-8"),
+                "Synoptique_ECS.svg",
+                "image/svg+xml",
+                on_click="ignore",
+            )
             st.markdown("#### Contrôle indépendant des valeurs saisies")
             st.caption(
                 "Valeurs lues sur plan ou mesurées. L’écart compare le parent aux enfants directs lorsque tous sont renseignés."
