@@ -13,3 +13,4 @@ pandas
 matplotlib
 pypdf
 fpdf2
+reportlab
