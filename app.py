@@ -16,7 +16,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -63,6 +63,27 @@ SIDES = ("Aller", "Retour")
 EPS = 1e-8
 C = 4180 / 3600  # Wh/(l.K) pour rho = 1 000 kg/m³
 G = 9.81  # kPa/mCE
+MEAS_UNSET = "Méthode non précisée"
+MEAS_DIRECT = "Sans mesure Δp aux prises de la vanne"
+MEAS_TAPS = "Débit déduit de la Δp aux prises de la vanne"
+MEAS_MODES = (MEAS_UNSET, MEAS_DIRECT, MEAS_TAPS)
+MEAS_LABELS = {MEAS_UNSET: "Non précisée", MEAS_DIRECT: "Sans prises Δp", MEAS_TAPS: "Prises Δp"}
+MEAS_SOURCE = "https://cegibat.grdf.fr/sites/default/files/assets/GUIDE%20bouclage-Fev%202021-FF.pdf#page=61"
+
+
+def measurement_fields():
+    return dict(measure_mode=MEAS_UNSET, measure_dp=None)
+
+
+def measurement_floor(v):
+    """Minimum de projet pour une vanne statique, jamais un résultat mesuré."""
+    if v["kind"] != STAT or v["measure_mode"] == MEAS_UNSET:
+        return None
+    if v["measure_dp"] is not None:
+        return v["measure_dp"]
+    # Recommandations COSTIC, §4.2.5 : 200 mmCE pour le réglage,
+    # 300 mmCE lorsqu'on déduit le débit par mesure de pression différentielle.
+    return (0.30 if v["measure_mode"] == MEAS_TAPS else 0.20) * G
 
 
 # Les diagnostics transportent la destination dès le calcul, sans analyser les
@@ -241,7 +262,8 @@ STATIC_DATA = {
 
 def valve(model=MISSING):
     v = dict(
-        kind=MISSING, name="", source="", kv=0.0, turns="", passage=0.0, setting=55.0, preset="", proof=""
+        kind=MISSING, name="", source="", kv=0.0, turns="", passage=0.0, setting=55.0, preset="", proof="",
+        **measurement_fields(),
     )
     if model in STATIC_DATA:
         article, source, start, values, kvs = STATIC_DATA[model]
@@ -271,6 +293,11 @@ def check_valve(v, common=False):
     require(
         v["kind"] in ((STAT, MISSING) if common else (MISSING, STAT, THERM, TA)),
         "Type de vanne incompatible.",
+    )
+    require(v["measure_mode"] in MEAS_MODES, "Méthode de contrôle de la vanne inconnue.")
+    require(
+        v["measure_dp"] is None or v["measure_dp"] > 0,
+        "La Δp minimale personnalisée doit être strictement positive.",
     )
     if v["preset"]:
         require(v["preset"] in STATIC_DATA or v["preset"] in THERMS, "Référence de vanne inconnue.")
@@ -323,7 +350,10 @@ def copy_valves(p, source):
     require(ref and ref["kind"] != MISSING, "Choisir une vanne sur une boucle terminale.")
     for n in leaves:
         if n["id"] != source:
+            previous = n["valve"]
             n["valve"] = deepcopy(ref)
+            for key in measurement_fields():
+                n["valve"][key] = previous[key]
     return len(leaves)
 
 
@@ -464,6 +494,12 @@ def static_setting(v, kv, name, node, issues, limits):
             pos,
             "Seuil 1 mm à vérifier" if target in ("passage", "proof") else "Référence à compléter",
         )
+    if v["measure_mode"] == MEAS_UNSET:
+        limits.append(finding(
+            "méthode de contrôle non précisée. La Δp requise pour le contrôle n’a pas été vérifiée.",
+            "measure_mode",
+        ))
+        return pos, None, "Préréglage théorique"
     return pos, None, "Préréglage calculé"
 
 
@@ -475,7 +511,10 @@ def setting_record(label, v, q, dp, kv, turns, estimate, status):
         setting = fmt(turns, 1 if v["preset"] == OV else 3) + " tr"
     else:
         setting = "—"
+    floor = measurement_floor(v)
     return dict(
+        measure_mode=MEAS_LABELS[v["measure_mode"]] if v["kind"] == STAT else "—",
+        measure_floor=floor,
         label=label,
         model=valve_label(v),
         q=q,
@@ -528,7 +567,7 @@ def segment(name, parent="", L=15.0, mat=CU):
 
 def project():
     return dict(
-        schema=5,
+        schema=6,
         **extra_settings(),
         title="Nouvelle étude",
         number="",
@@ -593,6 +632,8 @@ def example_with_settings():
     )
     for n in p["nodes"][1:]:
         n["valve"] = valve(OV)
+        n["valve"]["measure_mode"] = MEAS_TAPS
+    p["general_valve"]["measure_mode"] = MEAS_TAPS
     return p
 
 
@@ -677,7 +718,7 @@ def validate_schema(data):
 
     check(data, project(), "étude")
     require(
-        data["schema"] == 5 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
+        data["schema"] == 6 and data["mode"] in (CALC, CHECK) and data["usage"] in (HOME, OTHER),
         "Version ou mode inconnu.",
     )
     require(data["nodes"], "Étude vide.")
@@ -738,7 +779,10 @@ def migrate(data):
     if isinstance(data, dict) and data.get("schema") == 4:
         data = deepcopy(data)
         require(not set(data).intersection(extra_settings()), "Données de production V4 incohérentes.")
-        data.update(schema=5, **extra_settings())
+        common = extra_settings()
+        for key in measurement_fields():
+            common["general_valve"].pop(key)
+        data.update(schema=5, **common)
         try:
             for n in data["nodes"]:
                 require(
@@ -748,6 +792,15 @@ def migrate(data):
                 n["valve"].update(preset="", proof="")
         except (KeyError, TypeError) as err:
             raise InputError("Sauvegarde V4 incomplète.") from err
+    if isinstance(data, dict) and data.get("schema") == 5:
+        data = deepcopy(data)
+        try:
+            for v in [data["general_valve"], *(n["valve"] for n in data["nodes"])]:
+                require(isinstance(v, dict) and not set(v).intersection(measurement_fields()), "Vanne V5 invalide.")
+                v.update(measurement_fields())
+            data["schema"] = 6
+        except (KeyError, TypeError) as err:
+            raise InputError("Sauvegarde V5 incomplète.") from err
     return validate_schema(data)
 
 
@@ -1547,7 +1600,9 @@ def compute(p):
                             j + "van",
                         )
                     )
-        minimum = kv_loss(q[j], kval) if kval else 0.0
+        hydraulic_min = kv_loss(q[j], kval) if kval else 0.0
+        floor = measurement_floor(v)
+        minimum = max(hydraulic_min, floor or 0.0)
         circuits.append(
             dict(
                 id=j,
@@ -1555,6 +1610,8 @@ def compute(p):
                 q=q[j],
                 network=network,
                 minimum=minimum,
+                hydraulic_min=hydraulic_min,
+                measure_floor=floor,
                 need=network + minimum,
                 kind=kind,
                 kv=None,
@@ -1569,6 +1626,25 @@ def compute(p):
     gv = p["general_valve"]
     gt = ge = None
     gs = "Kv calculé" if p["general_mode"] == DESIGN else "Donnée de projet"
+    g_floor = measurement_floor(gv)
+    common_below = False
+    if g_floor is not None and general is not None:
+        required = max(g_floor, kv_loss(total, useful_kv(gv)) if useful_kv(gv) > 0 else 0.0)
+        if p["general_mode"] == DESIGN and general + EPS < required:
+            warnings.append(Finding(
+                f"Retour général : Δp de projet relevée de {fmt(general, 3)} à {fmt(required, 3)} kPa.",
+                "design_dp",
+                tip="La Δp retenue couvre le critère de contrôle et le Kv maximal utile de la vanne.",
+            ))
+            general = required
+            gkv = total / 1000 * math.sqrt(100 / general)
+        elif p["general_mode"] != DESIGN and general + EPS < g_floor:
+            common_below = True
+            limits.append(Finding(
+                f"Retour général : Δp calculée {fmt(general, 3)} kPa, sous le minimum de projet de {fmt(g_floor, 3)} kPa.",
+                "measure_mode", "", "common",
+                "La valeur imposée est conservée. Revoir la vanne, le réglage ou la méthode de contrôle.",
+            ))
     if general is None:
         gs = "À compléter"
     if gv["kind"] == STAT:
@@ -1588,6 +1664,8 @@ def compute(p):
             gs = "Perte incohérente"
         else:
             gt, ge, gs = static_setting(gv, gkv, "Retour général", "", issues, limits)
+    if common_below and gt is not None:
+        gt, gs = None, "Δp de projet insuffisante"
     settings = [setting_record("Retour général", gv, total, general, gkv, gt, ge, gs)]
     if gv["kind"] == MISSING:
         settings[0]["model"] = "Sans modèle indiqué"
@@ -1900,13 +1978,15 @@ def tables(p, d):
     )
     add(
         "Réglages de chantier",
-        "Circuit|Vanne|l/h|PdC kPa|Kv cible ou connu|Préréglage|État",
+        "Circuit|Vanne|l/h|Δp calculée (kPa)|Δp mini. projet (kPa)|Contrôle|Kv cible ou connu|Préréglage|État",
         [
             [
                 s["label"],
                 s["model"],
                 fmt(s["q"], 1),
                 fmt(s["dp"], 3),
+                fmt(s["measure_floor"], 3),
+                s["measure_mode"],
                 fmt(s["kv"], 4),
                 s["setting"],
                 s["status"],
@@ -2252,13 +2332,14 @@ def pdf_export(p, d, detailed=True):
             str(s)
             .replace("≤", "<=")
             .replace("≥", ">=")
-            .replace("Δ", "Delta ")
+            .replace("Δ", "__HYDRO_DELTA__")
             .replace("λ", "lambda")
             .replace("ζ", "zêta")
             .replace("→", "vers")
             .replace("−", "-")
             .encode("cp1252", "replace")
             .decode("cp1252")
+            .replace("__HYDRO_DELTA__", "Δ")
         )
 
     def para(s, size=10, bold=False, c=ink, keep=False):
@@ -2496,7 +2577,7 @@ def pdf_export(p, d, detailed=True):
     if d["issues"] or d["limits"]:
         line("DOCUMENT PROVISOIRE • Lever les écarts et réserves avant tout réglage.", 11, True, red)
     line(
-        "Débit de circulation sans puisage. La première ligne concerne uniquement le retour commun. Les autres lignes concernent les retours des boucles terminales.",
+        "Débit de circulation sans puisage. La première ligne concerne uniquement le retour commun. Les autres lignes concernent les retours des boucles terminales. La Δp minimale de projet dépend de la méthode de contrôle ; elle ne remplace ni la notice de la vanne ni la plage de l’appareil de mesure.",
         9,
     )
     tab(*groups[-1])
@@ -2529,8 +2610,8 @@ def pdf_export(p, d, detailed=True):
         )
     tab(
         "Relevés de mise en service",
-        ["Circuit", "Débit mesuré (l/h)", "Retour (°C)", "Réglage final", "Date et visa"],
-        [[s["label"], "", "", "", ""] for s in d["settings"]],
+        ["Circuit", "Débit mesuré (l/h)", "Δp mesurée (kPa)", "Retour (°C)", "Réglage final", "Date et visa"],
+        [[s["label"], "", "", "", "", ""] for s in d["settings"]],
     )
     story.append(PageBreak())
     line("Hypothèses et données du projet", 16, True)
@@ -3419,7 +3500,7 @@ def main():
 
     if "study" not in state:
         replace(example_with_settings())
-    elif state.study.get("schema") in (2, 3, 4):
+    elif state.study.get("schema") in (2, 3, 4, 5):
         replace(migrate(state.study), state.get("selection"))
         state.pop("hydro_undo", None)
     if "message" in state:
@@ -3516,6 +3597,7 @@ def main():
                 "plate_q",
                 "general_dp",
                 "design_dp",
+                "measure_dp",
             ):
                 state[keyw] = obj[key]
                 state.message = "Le champ ne peut pas être vide. La valeur précédente est conservée."
@@ -3550,6 +3632,7 @@ def main():
             "plate_dp",
             "plate_q",
             "design_dp",
+            "measure_dp",
             "general_dp",
             "passage",
             "setting",
@@ -3641,6 +3724,8 @@ def main():
             store = state.setdefault("valve_choices", {})
             store[(prefix, scope, current)] = deepcopy(v)
             replacement = deepcopy(store.get((prefix, scope, selected), valve(selected)))
+            for attr in measurement_fields():
+                replacement[attr] = v[attr]
             v.clear()
             v.update(replacement)
             for attr in v:
@@ -3682,6 +3767,16 @@ def main():
             )
             field(v, "source", "Source de la caractéristique", scope)
         if family == STAT:
+            field(v, "measure_mode", "Méthode de contrôle du débit", scope, options=MEAS_MODES)
+            if v["measure_mode"] != MEAS_UNSET:
+                field(
+                    v, "measure_dp", "Δp minimale de projet personnalisée (kPa)", scope, step=0.1,
+                    help="Laisser vide pour la recommandation COSTIC. Saisir une valeur positive justifiée par la vanne et l’appareil de mesure.",
+                )
+                default = (0.30 if v["measure_mode"] == MEAS_TAPS else 0.20) * G
+                st.markdown(f"Repère : **{fmt(default, 3)} kPa** ([COSTIC § 4.2.5]({MEAS_SOURCE})). Vérifier la notice et l’appareil de mesure.")
+            else:
+                st.caption("Le calcul ne vérifie pas l’aptitude à la mesure tant que la méthode de contrôle n’est pas choisie.")
             if model:
                 st.caption("Kvs " + fmt(v["kv"], 3) + " • " + v["source"])
                 with st.expander("Courbe constructeur • tours et Kv"):
@@ -3728,6 +3823,10 @@ def main():
 
     def show_valve_result(s):
         st.write("**" + s["setting"] + "** · " + s["status"])
+        if s["measure_floor"] is not None:
+            st.caption(
+                f"{s['measure_mode']} · Δp minimale de projet {fmt(s['measure_floor'], 3)} kPa · Δp calculée {fmt(s['dp'], 3)} kPa"
+            )
         if s["estimate"] is not None:
             st.caption(
                 "Estimation théorique de "
@@ -4270,7 +4369,7 @@ def main():
     with balance:
         st.subheader("Équilibrage des retours")
         st.caption(
-            "Le réglage général se saisit dans le menu latéral. Sélectionne une vanne sur chaque ligne de ce tableau. Le modèle et les données de la boucle sélectionnée sont modifiables sous le tableau."
+            "Le réglage général se saisit dans le menu latéral. Sélectionne une vanne sur chaque ligne de ce tableau. Le modèle et la méthode de contrôle de la boucle sélectionnée se règlent sous le tableau."
         )
         if d:
             common = d["settings"][0]
@@ -4347,7 +4446,7 @@ def main():
                 if len(terminals) > 1 and sv["kind"] != MISSING:
                     st.divider()
                     st.caption(
-                        "Recopie le modèle et ses caractéristiques sur les autres retours, y compris la consigne thermostatique. Chaque préréglage statique est recalculé séparément. La vanne générale est conservée."
+                        "Recopie le modèle, ses caractéristiques et sa consigne thermostatique. La méthode de contrôle de chaque boucle et la vanne générale sont conservées. Les préréglages sont recalculés séparément."
                     )
 
                     def apply_all():
