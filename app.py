@@ -5,6 +5,7 @@ Lancement : streamlit run app.py. Importable sans lancer l'interface.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import contextlib
 import csv
 import hashlib
 import html
@@ -16,7 +17,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.7.0"
+VERSION = "2.8.0"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -3319,7 +3320,7 @@ MAP_HTML = """
   <button id="less" aria-label="Réduire">−</button><button id="fit" title="Adapter à la largeur">Ajuster</button><button id="more" aria-label="Agrandir">+</button>
   <button id="overview">Vue globale</button><button id="focusNode">Centrer</button>
  </div>
- <div class="key"><b class="red">━ Aller au puisage</b><b class="yellow">┅ Retour de boucle</b><span>Ø intérieur / extérieur en mm</span><span>★ Boucle déterminante</span></div>
+ <div class="key"><b class="red">━ Aller ECS</b><b class="yellow">┅ Retour BECS</b><span>Ø intérieur / extérieur en mm</span><span>★ Boucle déterminante</span></div>
  <div class="screen"><div id="canvas"></div></div>
  <div id="note" role="status"></div>
  <div id="veil" hidden>
@@ -3370,6 +3371,51 @@ input[type=checkbox]{width:auto;margin:0 7px 0 0}
 summary{font-size:13px;font-weight:600;cursor:pointer;color:#096d70}
 #alert{color:#ae1631;font-size:13px;margin:8px 0}
 """
+MAP_CSS += """
+#hydro{background:#132438;color:#f0f7ff;border:1px solid #213b55;border-radius:15px;font:14px/1.4 "Source Sans 3",system-ui,sans-serif;container-type:inline-size}
+.tools{background:#14273b;padding:13px 15px;gap:7px}
+.tools strong{font-size:17px;letter-spacing:-.35px}
+.tools button{color:#e1ebf5;background:#243d56;border-color:#2d4963;padding:7px 10px;font-size:12px;border-radius:7px}
+.tools button:hover{background:#355673;color:white}
+.tools #edit{background:#51ddc3;color:#0e3741;border-color:#51ddc3}
+.tools #more,.tools #less{font-size:17px;line-height:16px;min-width:30px}
+#note{padding:11px 16px;font-size:13px;background:#192f45;color:#c7daeb}
+.key{padding:10px 16px;color:#b7cde0;background:#14273b;gap:6px 16px}
+.key .red{color:#ff8188}.key .yellow{color:#ffd26e}
+.screen{background:#102135;border-color:#2a4057;max-height:clamp(360px,55vh,620px);min-height:370px;display:grid;align-items:center;scrollbar-color:#516e88 #132438}
+#box{color:#152c43}
+#canvas svg>rect[fill="white"]{fill:#102135}
+svg #grid path{stroke:#20364c}
+svg [fill="#172e41"]{fill:#e2eefb}
+svg [stroke="#172e41"]{stroke:#dfebf7}
+svg [stroke="white"]{stroke:#102135}
+svg [fill="#506678"],svg [fill="#8b9ba8"]{fill:#afc6db}
+svg [stroke="#a5b7c5"]{stroke:#3d5974}
+svg [fill="#ce2332"]{fill:#ff8087}
+svg [stroke="#ce2332"]{stroke:#ff6975}
+svg [stroke="#d5333d"]{stroke:#ff7984}
+svg [fill="#895700"],svg [fill="#926310"],svg [fill="#92470c"]{fill:#ffcf77}
+svg [fill="#e7aa09"]{fill:#ffc557}
+svg [stroke="#e7aa09"]{stroke:#ffc557}
+svg [fill="#edf3f7"]{fill:#263e56}
+svg [fill="#dcf5f2"]{fill:#145452}
+svg [stroke="#007d82"]{stroke:#49ddc3}
+svg [data-panel] rect[fill="white"]{fill:#172d42}
+svg g[data-action=select]:hover>rect,svg g[data-action=select]:focus>rect{fill:#1b3d51;stroke:#42d7bb}
+svg [fill="#e8f1f5"]{fill:#29465f}
+svg [fill="#ffebeb"]{fill:#4b3040}
+svg [stroke="#b6192d"]{stroke:#ff97a3}
+svg g[data-action=parallel]:hover>rect,svg g[data-action=extend]:hover>rect,svg g[data-action=parallel]:focus>rect,svg g[data-action=extend]:focus>rect{fill:#116f72}
+svg g[data-action=delete]:hover>rect{fill:#7b293e}
+svg g:not([data-panel])>path[fill="white"]{fill:#132438}
+svg g>circle[fill="#ffffff"]{fill:#132438}
+#veil{background:#091728b0}
+#veil input,#veil select,#veil button{font-size:14px}
+@container(max-width:820px){.tools strong{width:100%;margin-bottom:3px}.tools{gap:4px;padding:10px}.tools button{padding:6px 8px}.key{gap:4px 13px}}
+@container(max-width:570px){.tools .space{display:none}.tools strong{width:auto}.screen{min-height:270px;max-height:395px}.key{font-size:11px}#inputs{gap:8px}#box{padding:12px}.tools{padding:9px}.tools button{font-size:11px}}
+@media(max-height:850px){.tools{padding-block:8px}.key{padding-block:5px}#note{padding-block:8px}}
+@container(min-width:730px) and (max-width:820px){.tools strong{width:auto}}
+"""
 MAP_JS = r"""
 export default function({data,parentElement,setTriggerValue}) {
  const el = s => parentElement.querySelector(s);
@@ -3379,6 +3425,11 @@ export default function({data,parentElement,setTriggerValue}) {
  const view=root.view={id:data.selected,project:data.project,z:previous.z||0};
  // Le SVG est entièrement construit côté serveur. Les libellés sont échappés en Python.
  canvas.innerHTML=data.svg;
+ root.setAttribute("aria-label","Synoptique interactif de bouclage ECS");
+ for(const t of canvas.querySelectorAll("text[data-max-width]")){
+   const max=Number(t.dataset.maxWidth);
+   if(max>0&&t.getComputedTextLength()>max){t.setAttribute("textLength",String(max));t.setAttribute("lengthAdjust","spacingAndGlyphs")}
+ }
  const svg=el('svg'), W=svg.viewBox.baseVal.width, H=svg.viewBox.baseVal.height;
  const selected=data.nodes[data.selected];
  let pending=false;
@@ -3398,7 +3449,7 @@ export default function({data,parentElement,setTriggerValue}) {
  }
  function zoom(z){
    view.z=z;
-   const k=z || Math.min(1.12,Math.max(.82,(frame.clientWidth-2)/W));
+   const k=z || Math.min(1.12,Math.max(.76,Math.min((frame.clientWidth-2)/W,(Math.max(370,Math.min(620,window.innerHeight*.55))-4)/H < .76 ? 1.12 : (Math.max(370,Math.min(620,window.innerHeight*.55))-4)/H)));
    svg.style.width=(W*k)+'px'; svg.style.height=(H*k)+'px';
    el('#fit').textContent=Math.round(k*100)+' %';
    return k;
@@ -3414,7 +3465,7 @@ export default function({data,parentElement,setTriggerValue}) {
  el('#undo').disabled=!data.undo;
  el('#undo').onclick=()=>send('undo',data.selected);
  el('#undo').title="Annuler la dernière modification du schéma, avant toute nouvelle saisie";
- el('#note').textContent=selected.name+"  •  Alimenté par "+selected.parent+"  •  "+(data.valid?"Cliquer sur un tronçon puis sur Modifier. Un second clic sur le même tronçon ouvre la saisie.":"Calcul suspendu. Compléter les données signalées en haut de page.");
+ el('#note').textContent=selected.name+"  •  Alimenté par "+selected.parent+"  •  "+(data.valid?"Clique sur une carte pour la sélectionner. Un second clic ouvre la saisie rapide.":"Calcul suspendu. Compléter les données signalées en haut de page.");
  el('#veil').hidden=true;
  const modal=el('#veil'), box=el('#box');
  const close=()=>{modal.hidden=true;frame.inert=tools.inert=false};
@@ -3668,27 +3719,173 @@ export default function({data,parentElement}) {
 """
 
 
+SECTION_JS = r"""
+export default function({data,parentElement}) {
+ const doc=parentElement.ownerDocument;
+ let count=0,timer;
+ const seek=()=>{
+    const selector=data.area==="top"?".st-key-mast":data.area==="notes"?".st-key-note_list":".st-key-detailbox";
+    const panel=doc.querySelector(selector);
+    if(!panel){if(++count<30)timer=setTimeout(seek,100);return}
+    if(data.area==="notes"){panel.querySelector("details:not([open]) summary")?.click()}
+    else if(data.area!=="top"){
+      const tab=[...panel.querySelectorAll('[role=tab]')].find(t=>t.innerText.trim()===data.area);
+      if(!tab){if(++count<30)timer=setTimeout(seek,90);return}
+      if(tab.getAttribute("aria-selected")!=="true")tab.click();
+      tab.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    }
+    const position=()=>panel.scrollIntoView({block:"start",behavior:"instant"});
+    position();timer=setTimeout(position,270);
+ };
+ timer=setTimeout(seek,90);
+ return ()=>clearTimeout(timer);
+}
+"""
+
+
 def main():
     import streamlit as st
 
     st.set_page_config(page_title="HydroECS • RIHET", page_icon="💧", layout="wide")
     st.markdown(
         """<style>
-    .block-container{padding-top:2rem;padding-bottom:3rem;max-width:1640px}
-    @media(min-width:1050px){.block-container{padding-left:2.1rem;padding-right:2.1rem}}
-    .hero{background:#202c37;color:white;padding:18px 23px;border-radius:12px;border-bottom:4px solid #c51832;display:flex;align-items:center;justify-content:space-between;gap:12px}
-    .hero strong{font-size:23px;line-height:1.4}.hero small{color:#d5e0e7}
-    .brand{font-weight:bold;font-size:25px;padding:2px 12px;border-radius:6px;background:white;color:#1b2835}
-    [data-testid=stMetric]{padding:10px 13px;border:1px solid #91a1ac55;border-radius:10px}
-    [data-testid=stMetricValue]{font-size:1.5rem}
-    .stButton button[kind=primary],.stDownloadButton button[kind=primary]{background:#b5132b;border-color:#b5132b}
-    .st-key-note_list button[data-testid="stBaseButton-tertiary"], .st-key-note_list button[kind=tertiary] {justify-content:space-between;text-align:left;width:100%;height:auto;min-height:42px;padding:8px 12px;border:1px solid #91a1ac55;border-radius:8px}
+    [data-testid=stAppViewContainer],.stApp{background:#f1f4f8;color:#142a40}
+    .stApp{--text-color:#142a40;--background-color:#fff;--secondary-background-color:#f1f4f8;--primary-color:#c51131;--border-color:#dbe3eb;color-scheme:light}
+    header[data-testid=stHeader]{background:#f1f4f8;height:2.5rem}
+    [data-testid=stMainBlockContainer]{padding:2.9rem clamp(14px,2.4vw,48px) 4rem;max-width:1760px}
+    [data-testid=stMainBlockContainer]>div[data-testid=stVerticalBlock]{gap:14px}
+    [data-testid=stMain] button{transition:background .15s, border-color .15s}
+    .st-key-mast,.st-key-steps,.st-key-guide,.st-key-detailbox,.st-key-note_list{background:#fff;border:1px solid #dfe6ee;border-radius:15px;box-shadow:0 2px 6px #19355104}
+    .st-key-mast{padding:10px 18px;gap:8px}
+    .hx-brand{display:flex;align-items:center;gap:16px;min-height:44px;font-family:Inter,Arial,sans-serif}
+    .hx-logo{display:grid;place-items:center;overflow:hidden;height:39px;width:98px;flex-shrink:0}
+    .hx-logo img{height:94px;max-width:none;transform:translateY(-27px) rotate(-90deg)}
+    .hx-title{padding-left:16px;border-left:1px solid #d5dfe6;font-size:21px;font-weight:750;line-height:1.1;letter-spacing:-.7px;color:#162739}
+    .hx-project{min-width:0;margin-left:10px;overflow:hidden;white-space:nowrap;line-height:1.45}
+    .hx-project b{font-size:15px;color:#22374c;display:block;text-overflow:ellipsis;overflow:hidden}
+    .hx-project small{font-size:12px;color:#617489}
+    .st-key-mast [data-testid=stButton] button,.st-key-mast [data-testid=stDownloadButton] button,.st-key-guide button[kind=secondary],.st-key-detailbox button[kind=secondary]{border-radius:8px;border-color:#d2dde7;background:white;color:#1c344b}
+    .st-key-mast button p,.st-key-guide button p{font-size:14px;font-weight:600;white-space:normal}
+    .st-key-mast button:hover,.st-key-guide button[kind=secondary]:hover{border-color:#0a8c85!important;background:#f3fbfa!important;color:#096967!important}
+    div.st-key-pdf_top button{background:#c11330!important;border-color:#c11330!important;color:white!important}
+    .st-key-steps{padding:7px;gap:0}
+    .st-key-steps [data-testid=stHorizontalBlock]{gap:6px;flex-wrap:nowrap}
+    .st-key-steps button[kind]{min-height:42px;width:100%;border-radius:9px;justify-content:center;gap:10px;box-shadow:none;background:transparent;color:#4e6479;border:none;padding:6px 4px}
+    .st-key-steps button p{font-size:15px;font-weight:600}
+    .st-key-steps button[kind=primary]{background:#ffedf1;color:#b60e2c}
+    .st-key-steps button[kind=secondary]:hover{background:#f1f5f9;color:#142e44}
+    .st-key-steps button:before{display:grid;place-items:center;background:#edf2f7;border-radius:50%;width:26px;height:26px;font:bold 13px Arial;color:#50657b;flex-shrink:0}
+    .st-key-steps button[kind=primary]:before{background:#c41432;color:white}
+    .st-key-stage1 button:before{content:'1'}.st-key-stage2 button:before{content:'2'}.st-key-stage3 button:before{content:'3'}.st-key-stage4 button:before{content:'4'}.st-key-stage5 button:before{content:'5'}.st-key-stage6 button:before{content:'6'}
+    .st-key-kpis [data-testid=stHorizontalBlock]{gap:12px}
+    .st-key-kpis [data-testid=stMetric]{background:#16283b;border:1px solid #233b53;border-radius:12px;padding:12px 19px 10px;min-height:80px;color:#f8fbff;font-variant-numeric:tabular-nums}
+    .st-key-kpis [data-testid=stMetricLabel] p{font-weight:500;font-size:14px;color:#bbcede}
+    .st-key-kpis [data-testid=stMetricValue]{font-size:clamp(20px,1.8vw,28px);font-weight:650;letter-spacing:-.5px;line-height:1.25;color:#fafcff}
+    .st-key-kpis [data-testid=stColumn]:first-child [data-testid=stMetricValue],.st-key-kpis [data-testid=stColumn]:last-child [data-testid=stMetricValue]{color:#6be6d4}
+    .st-key-guide{padding:19px 21px;gap:12px;min-height:unset}
+    .st-key-guide [data-testid=stVerticalBlock]{gap:11px}
+    .st-key-guide [data-testid=stWidgetLabel] p{font-size:13px;font-weight:600;color:#2d465e}
+    .st-key-guide [data-baseweb=select]>div,.st-key-guide [data-baseweb=input],.st-key-guide [data-testid=stNumberInputContainer]{background:#f5f7fa;border-color:#dce4ec;border-radius:8px;color:#173248}
+    .st-key-guide input,.st-key-guide [data-baseweb=select] *{font-size:14px}
+    .st-key-guide [data-testid=stNumberInputContainer] button{display:none}
+    .st-key-guide [data-testid=stNumberInputContainer] input{width:100%}
+    .hx-cap{font:700 11px/1.35 Arial;letter-spacing:1.5px;text-transform:uppercase;color:#b91330;display:flex;align-items:center;gap:7px}
+    .hx-cap:before{content:'';background:#c61735;width:14px;height:3px;border-radius:3px}
+    .hx-h{font-weight:710;font-size:23px;line-height:1.22;letter-spacing:-.45px;margin:6px 0;color:#122d41;overflow-wrap:anywhere}
+    .hx-body{font-size:14px;color:#53687d;line-height:1.4;margin:0 0 3px;overflow-wrap:anywhere}
+    .hx-values{display:flex;gap:10px;background:#e8f6f3;padding:13px 15px;border-radius:10px;color:#075b56;flex-wrap:wrap}
+    .hx-values div{flex:1;min-width:80px}.hx-values b{display:block;font-size:18px;line-height:1.35;color:#0a5652;letter-spacing:-.3px}.hx-values small{font-size:12px;color:#28665e}
+    .hx-values.warn{background:#fff2db}.hx-values.warn b,.hx-values.warn small{color:#8e5100}
+    .st-key-guide button[kind=primary]{background:#c71430;border:1px solid #c71430;color:#fff}
+    .st-key-guide button[kind=primary]:hover{background:#a50622}
+    .st-key-guide button[kind=tertiary]{justify-content:flex-start;padding:0 2px;color:#007a76}
+    .st-key-guide [data-testid=stCaptionContainer] p{font-size:13px;line-height:1.45;color:#567084}
+    .st-key-note_list{padding:0 14px;gap:5px}
+    .st-key-note_list details{border:none!important}
+    .st-key-note_list summary p{font-weight:600;color:#7a4918}
+    .st-key-detailbox{padding:18px 22px 24px;gap:10px}
+    .st-key-detailbox [role=tablist]{gap:19px;overflow-x:auto}
+    .st-key-detailbox [role=tab] p{font-size:14px;font-weight:600}
+    .st-key-detailbox [role=tab][aria-selected=true]{color:#b0112b}
+    .st-key-detailbox [data-testid=stMetric]{padding:12px;background:#f2f6f9;border-radius:8px}
+    .st-key-detailbox [data-testid=stMetricValue]{font-size:22px}
+    .hx-subtitle{display:flex;justify-content:space-between;align-items:center;gap:14px;color:#172e43;font-size:19px;letter-spacing:-.2px;font-weight:700}
+    .hx-subtitle small{font-size:13px;color:#577287;font-weight:500;letter-spacing:0}
+    .st-key-detailbox,.st-key-note_list,.st-key-mast{scroll-margin-top:56px}
+    .st-key-note_list button[kind=tertiary]{justify-content:space-between;text-align:left;width:100%;min-height:42px;padding:8px 12px;border:1px solid #dfe6ed;border-radius:8px}
     .st-key-note_list button > div,.st-key-note_list button > div > span{width:100%;justify-content:space-between}
     .st-key-note_list button p{text-align:left;overflow-wrap:anywhere;white-space:normal}
     .st-key-note_list button:hover{background:#00848512;border-color:#138382}
-    .st-key-note_list button:focus-visible {outline:2px solid #008485}
     [class*="st-key-notice_target_"]{background:#0084850c;border-radius:10px;box-shadow:0 0 0 3px #008485;scroll-margin-block:85px}
-    .st-key-note_list{scroll-margin-block-start:78px}
+    @media(min-width:951px){
+        .st-key-board>[data-testid=stHorizontalBlock]>[data-testid=stColumn]:last-child{flex:0 0 clamp(325px,26vw,412px)!important;width:clamp(325px,26vw,412px)!important}
+        .st-key-board>[data-testid=stHorizontalBlock]>[data-testid=stColumn]:first-child{min-width:0;flex:1 1 auto!important;position:sticky;top:3rem;align-self:start}
+    }
+    @media(max-width:1100px){
+        .hx-project{display:none}.st-key-steps button[kind]{gap:4px}.st-key-steps button p{font-size:13px}
+        .st-key-kpis [data-testid=stMetric]{padding:10px 12px}
+        .st-key-guide{padding:15px}.st-key-kpis [data-testid=stMetricLabel] p{font-size:12px}
+    }
+    @media(max-width:950px){
+        .st-key-board>[data-testid=stHorizontalBlock]{flex-wrap:wrap}
+        .st-key-board>[data-testid=stHorizontalBlock]>[data-testid=stColumn]{min-width:100%;width:100%}
+        .st-key-steps [data-testid=stHorizontalBlock]{display:grid;grid-template-columns:repeat(3,1fr)}
+        .st-key-steps [data-testid=stColumn],.st-key-kpis [data-testid=stColumn],.st-key-mast [data-testid=stColumn]{width:100%!important;min-width:0!important}
+        .st-key-mast [data-testid=stHorizontalBlock]{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+        .st-key-mast [data-testid=stColumn]:first-child{grid-column:1/-1}
+        .hx-project{display:block}.st-key-kpis [data-testid=stHorizontalBlock]{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+        .st-key-guide [data-testid=stHorizontalBlock]{flex-wrap:nowrap}
+        .st-key-guide [data-testid=stColumn]{min-width:0!important}
+    }
+    @media(max-width:680px){
+        .hx-project,.hx-subtitle small{display:none}.st-key-mast{padding:8px 10px}
+        .st-key-mast button p,.st-key-steps button p{font-size:12px}
+        .st-key-steps button:before{width:17px;height:17px;font-size:11px}
+        .st-key-steps button[kind]{padding:4px 0}.st-key-steps [data-testid=stHorizontalBlock]{gap:2px}
+        .st-key-kpis [data-testid=stHorizontalBlock]{grid-template-columns:repeat(5,minmax(125px,1fr));overflow:auto}
+        .st-key-kpis [data-testid=stMetric]{padding:9px 10px;min-height:64px}
+        .st-key-kpis [data-testid=stMetricValue]{font-size:18px}.st-key-detailbox{padding:12px}
+        .st-key-mast [data-testid=stIconMaterial]{display:none}
+    }
+    .st-key-steps button[kind] > *{width:auto!important;flex:0 1 auto!important}
+    .hx-state{color:#805311;background:#fff2d6;padding:6px 10px;border-radius:20px;font:bold 12px Arial;flex-shrink:0;white-space:nowrap;margin-left:auto}
+    .hx-state.error{color:#ad1733;background:#ffe8ec}
+    .hx-state.ok{color:#09695e;background:#def7ef}
+    @media(max-width:1180px){.hx-state{display:none}}
+    @media(max-width:680px){
+        .st-key-mast button[kind]{padding-inline:3px;white-space:nowrap}
+        .st-key-mast button[kind] p{font-size:12px;white-space:nowrap}
+        .st-key-kpis [data-testid=stHorizontalBlock]{grid-template-columns:repeat(6,1fr);gap:4px}
+        .st-key-kpis [data-testid=stColumn]{grid-column:span 2}
+        .st-key-kpis [data-testid=stColumn]:nth-child(n+4){grid-column:span 3}
+        .st-key-kpis [data-testid=stMetric]{padding:4px 7px;min-height:53px}
+        .st-key-kpis [data-testid=stMetricLabel] p{font-size:11px}
+    }
+    @media(max-height:850px){
+        [data-testid=stMainBlockContainer]>div[data-testid=stVerticalBlock]{gap:9px}
+        .st-key-mast{padding:6px 12px}.st-key-steps{padding:4px}
+        .st-key-steps button[kind]{padding-block:3px;min-height:36px}
+        .st-key-kpis [data-testid=stMetric]{padding-block:6px;min-height:60px}
+        .st-key-guide{gap:7px;padding:13px 15px}
+        .st-key-guide [data-testid=stVerticalBlock]{gap:7px}
+        .hx-values{padding:7px 12px}.hx-h{font-size:21px}
+    }
+    .st-key-guide [data-testid=stNumberInputContainer] input{color:#19344e!important;-webkit-text-fill-color:#19344e;caret-color:#19344e}
+    .st-key-guide [data-testid=stNumberInputContainer] input::placeholder{-webkit-text-fill-color:#576e83}
+    .st-key-guide [data-testid=stTooltipIcon],.st-key-guide [data-testid=stCaptionContainer] p{color:#4b6176!important}
+    .st-key-guide [data-testid=stCaptionContainer]{opacity:1}
+    .st-key-guide [data-baseweb=select]>div,.st-key-guide [data-baseweb=input]{background-color:#f5f7fa!important;color:#19344e!important}
+    .st-key-guide [data-baseweb=select] :is(div,input,svg),.st-key-guide [data-baseweb=input] input{color:#19344e!important}
+    .st-key-guide [data-baseweb=select] svg{fill:currentColor}
+    @media(prefers-color-scheme:dark){
+        .st-key-detailbox,.st-key-note_list{background:#15283a;color:#ecf4ff;border-color:#263e57}
+        .st-key-detailbox .hx-subtitle,.st-key-detailbox .hx-subtitle small,.st-key-detailbox [role=tab] p,.st-key-note_list summary p{color:#f3f7fc}
+        .st-key-detailbox [role=tab][aria-selected=true] p{color:#68e0ce}
+        .st-key-detailbox [data-testid=stMetric]{background:#223a50}
+        .st-key-guide [data-testid=stRadio] p,.st-key-guide [data-testid=stRadio] label{color:#183449}
+        .st-key-guide [data-testid=stLinkButton] a{background:#fff;color:#0c645c;border-color:#cddce9}
+    }
+
     </style>""",
         unsafe_allow_html=True,
     )
@@ -3783,8 +3980,10 @@ def main():
         with focus_zone(scope, key):
             widget(obj, key, label, scope, **kw)
 
-    def widget(obj, key, label, scope="p", options=None, kind="", step=None, help=None, show=str):
-        keyw = k(scope + "-" + key)
+    def widget(obj, key, label, scope="p", options=None, kind="", step=None, help=None, show=str, quick=False):
+        basic = k(scope + "-" + key)
+        keyw = basic + ("-guide" if quick else "")
+        twin = basic if quick else basic + "-guide"
 
         def save():
             value = state[keyw]
@@ -3816,17 +4015,24 @@ def main():
                 p["terminals_ok"] = False
                 state.pop(k("p-terminals_ok"), None)
             obj[key] = value
+            if twin in state:
+                state[twin] = value
 
         v = obj[key]
+        # Le formulaire et le panneau partagent le modèle, y compris lors
+        # d’un changement de vanne ou de matériau dans l’autre vue.
+        if keyw in state and state[keyw] != v:
+            state[keyw] = v
+        initial = None if keyw in state else v
         kw = dict(key=keyw, on_change=save, help=help)
         if options is not None:
-            st.selectbox(label, options, index=options.index(v), format_func=show, **kw)
+            st.selectbox(label, options, index=options.index(v) if initial is not None else None, format_func=show, **kw)
         elif type(v) is bool:
-            st.checkbox(label, value=v, **kw)
+            st.checkbox(label, value=initial, **kw)
         elif kind == "memo":
-            st.text_area(label, value=v, max_chars=3000, **kw)
+            st.text_area(label, value=initial, max_chars=3000, **kw)
         elif isinstance(v, str):
-            st.text_input(label, value=v, max_chars=300, **kw)
+            st.text_input(label, value=initial, max_chars=300, **kw)
         elif type(v) is int and key not in (
             "tank_dp",
             "generator",
@@ -3849,11 +4055,11 @@ def main():
             "q_ref",
             "kv",
         ):
-            st.number_input(label, min_value=0, max_value=100000, step=1, value=v, **kw)
+            st.number_input(label, min_value=0, max_value=100000, step=1, value=initial, **kw)
         else:
             st.number_input(
                 label,
-                value=float(v) if v is not None else None,
+                value=float(initial) if initial is not None else None,
                 step=step or 0.1,
                 format="%.5f" if step and step < 0.01 else "%.3f",
                 placeholder="À renseigner",
@@ -3899,7 +4105,7 @@ def main():
             return "Production"
         return next((n["name"] + " · " + i[:4] for n in nodes if n["id"] == i), "Parent absent")
 
-    def choose_model(v, scope, label, common=False, intermediate=False, node=""):
+    def choose_model(v, scope, label, common=False, intermediate=False, node="", quick=False):
         current = v["preset"] or v["kind"]
         options = [MISSING, OV, *STADS, *CHARTS, STAT]
         if not common:
@@ -3918,7 +4124,7 @@ def main():
                 THERM: "Thermostatique personnalisée",
             }.get(x, x)
 
-        key = k(scope + "-model")
+        key = k(scope + "-model") + ("-guide" if quick else "")
 
         def update_valve():
             selected = state[key]
@@ -3932,22 +4138,26 @@ def main():
                 replacement[attr] = v[attr]
             v.clear()
             v.update(replacement)
+            other = k(scope + "-model") + ("" if quick else "-guide")
+            if other in state:
+                state[other] = selected
             for attr in v:
                 state.pop(k(scope + "-" + attr), None)
+                state.pop(k(scope + "-" + attr)+"-guide", None)
             if node and not intermediate:
                 state.selection = node
                 state[k("node")] = node
                 state[k("tap_node")] = node
 
-        with focus_zone(scope, "kind"):
+        with (contextlib.nullcontext() if quick else focus_zone(scope, "kind")):
             st.selectbox(
                 label,
                 options,
-                index=options.index(current),
+                index=None if key in state else options.index(current),
                 format_func=shown,
                 key=key,
                 on_change=update_valve,
-                label_visibility="visible" if common or intermediate else "collapsed",
+                label_visibility="visible" if quick or common or intermediate else "collapsed",
             )
 
     def valve_details(v, scope, flow=None):
@@ -4056,10 +4266,312 @@ def main():
                 + " tour(s). À confirmer avant utilisation sur chantier."
             )
 
-    with st.sidebar:
-        st.title("HydroECS")
-        st.caption("RIHET    /    Outil BE   •   " + VERSION)
-        with st.expander("Ouvrir ou créer une étude"):
+    # Les étapes et le panneau de droite ne modifient pas le modèle hydraulique.
+    esc = html.escape
+    steps = ("Affaire", "Production", "Réseau", "Équilibrage", "Contrôles", "Rapport")
+    stage = state.setdefault("stage", 3)
+    current = next((t for t in nodes if t["id"] == state.selection), nodes[0])
+    parents = {t["parent"] for t in nodes}
+    tips = [n for n in nodes if n["id"] not in parents]
+    def pick(node):
+        state.selection = node
+        for ctl in ("node", "tap_node"):
+            state[k(ctl)] = node
+
+    def advance(num):
+        state.stage = num
+        if num == 4 and state.selection in parents and tips:
+            pick(tips[0]["id"])
+        state.scroll_area = "top"
+
+    def link(area):
+        state.scroll_area = area
+
+    def more(label, tab):
+        st.button(label, key=k("more_"+tab), type="tertiary", icon=":material/arrow_downward:",
+                  icon_position="right", on_click=link, args=(tab,))
+
+    def intro(title, text):
+        st.html(f'<div class="hx-cap">Étape {stage} sur 6 &nbsp; / &nbsp; {steps[stage-1]}</div><div class="hx-h">{esc(title)}</div><div class="hx-body">{esc(text)}</div>')
+
+    def pair(values, warning=False):
+        items = "".join(f"<div><small>{esc(a)}</small><b>{esc(b)}</b></div>" for a,b in values)
+        st.html('<div class="hx-values'+(' warn' if warning else '')+'">'+items+'</div>')
+
+    def mini(obj, attr, label, scope="p", **kw):
+        widget(obj,attr,label,scope,quick=True,**kw)
+
+    def select_guide(options,title):
+        ids = [t["id"] for t in options]
+        if state.selection not in ids:
+            return
+        token = k("select_guide_" + str(stage) + "_" + state.selection)
+        # La sélection reste partagée entre le dessin, le guide et les formulaires.
+        st.selectbox(title,ids,index=ids.index(state.selection),key=token,
+                     format_func=lambda id:next(t["name"] for t in options if t["id"]==id),
+                     on_change=lambda:pick(state[token]))
+
+    d = None
+    blocked = None
+    try:
+        d = compute(p)
+    except (InputError, ArithmeticError) as err:
+        blocked = err.args[0] if err.args else str(err)
+    filename = "HydroECS_" + re.sub(r"[^a-zA-Z0-9_-]", "_", p["number"] or "etude")[:40] + "_" + fingerprint(p)
+    if not d:
+        status, shade = "À renseigner", "error"
+    elif d["issues"]:
+        count=len(d["issues"])
+        status, shade = str(count)+" écart"+("s" if count>1 else ""), "error"
+    elif d["limits"]:
+        count=len(d["limits"])
+        status, shade = str(count)+" réserve"+("s" if count>1 else ""), ""
+    else:
+        status, shade = "À valider", "ok"
+    with st.container(key="mast"):
+        brand, open_btn, save_btn, export_btn = st.columns([5.8,1.14,1.33,1.36],vertical_alignment="center",gap="small")
+        with brand:
+            st.html(f'''<div class="hx-brand"><div class="hx-logo"><img alt="Rihet" src="data:image/png;base64,{RIHET_LOGO}"></div>
+            <div class="hx-title">HydroECS</div><div class="hx-project"><b>{esc(p["title"] or "Nouvelle étude")}</b>
+            <small>{esc(p["number"] or "Sans numéro")} &nbsp; · &nbsp; Ind. {esc(p["index"])} &nbsp; · &nbsp; {esc(p["mode"])} &nbsp; · &nbsp; v{VERSION}</small></div><div class="hx-state {shade}" title="Voir l’étape Contrôles">{status}</div></div>''')
+        open_btn.button("Ouvrir", key="open_top", width="stretch", icon=":material/folder_open:", on_click=link, args=("Fichiers",),
+                        help="Ouvrir une sauvegarde ou démarrer une étude vierge")
+        save_btn.download_button("Enregistrer",encode(p),filename+".json","application/json",icon=":material/download:",
+                                 key=k("json"),help="Télécharger l’étude JSON pour la rouvrir ultérieurement.",width="stretch",on_click="ignore")
+        export_btn.button("Rapport PDF",key="pdf_top",icon=":material/picture_as_pdf:",width="stretch",on_click=advance,args=(6,))
+    with st.container(key="steps"):
+        for no, (col, title) in enumerate(zip(st.columns(6,gap="small"),steps),1):
+            col.button(title,key="stage"+str(no),type="primary" if stage==no else "secondary",
+                       on_click=advance,args=(no,),width="stretch")
+    if d:
+        with st.container(key="kpis"):
+            for box, (label, val) in zip(st.columns(5), [
+                ("Débit de bouclage", fmt(d["total"],1)+" l/h"),
+                ("Point froid", fmt(d["cold"])+" °C"),
+                ("Retour général",fmt(d["return_t"])+" °C"),
+                ("Déperditions", fmt(d["watts"],0)+" W"),
+                ("HMT de diagnostic" if d["issues"] else "HMT indicative",
+                 fmt(d["hmt"])+" mCE" if d["hmt"] is not None else "Incomplète")]):
+                box.metric(label,val)
+    else:
+        with st.container(key="note_list"):
+            st.error("Calcul en attente. " + str(blocked))
+            if isinstance(blocked,Finding):
+                message_link(blocked, "Corriger", "suspended")
+
+    with st.container(key="board"):
+        drawing_space, inspector = st.columns([2.6,1],gap="medium")
+
+    # Les événements sont consommés avant le calcul afin d'éviter une image de retard.
+    def diagram_changed():
+        evt = state["hydro_map"].get("command")
+        if not isinstance(evt, dict):
+            return
+        try:
+            current = state.study
+            stamp = fingerprint(current)
+            require(
+                evt.get("revision") == state.generation + "-" + stamp,
+                "Étude actualisée entre-temps. Réessayer la commande.",
+            )
+            ids = [t["id"] for t in current["nodes"]]
+            choice = evt.get("id")
+            require(choice in ids, "Le tronçon sélectionné a changé.")
+            op = evt.get("op")
+            if op == "select":
+                if state.stage != 4:
+                    state.stage=3
+                state.selection = choice
+                state[state.generation + "-node"] = choice
+                state[state.generation + "-tap_node"] = choice
+            elif op == "undo":
+                snap = state.get("hydro_undo")
+                require(snap and snap[0] == stamp, "Annulation indisponible après modification des données.")
+                replace(snap[1], snap[2])
+                state.pop("hydro_undo", None)
+            else:
+                changed, selected = map_command(current, evt)
+                state.stage=3
+                state.hydro_undo = (fingerprint(changed), current, state.selection)
+                replace(changed, selected)
+        except (InputError, TypeError, KeyError, ValueError) as err:
+            state.message = str(err)
+
+    with drawing_space:
+        try:
+            hydromap = st.components.v2.component("rihet_hydraulic", html=MAP_HTML, css=MAP_CSS, js=MAP_JS)
+            stamp = fingerprint(p)
+            if state.get("hydro_undo") and state.hydro_undo[0] != stamp:
+                state.pop("hydro_undo", None)
+            hydromap(
+                data=dict(
+                    svg=hydraulic_svg(p, d, state.selection, True),
+                    nodes=map_defaults(p),
+                    iso=ISO_OPTIONS,
+                    fitNames={k: info[0] for k, info in FITTINGS.items()},
+                    margin=p["margin"],
+                    selected=state.selection,
+                    project=state.generation,
+                    revision=state.generation + "-" + stamp,
+                    undo=bool(state.get("hydro_undo")),
+                    auto=p["mode"] == CALC,
+                    valid=bool(d),
+                ),
+                key="hydro_map",
+                on_command_change=diagram_changed,
+            )
+        except InputError as err:
+            st.warning("Synoptique en attente. " + str(err))
+
+    with inspector, st.container(key="guide"):
+        cid = current["id"]
+        row = next((x for x in d["rows"] if x["id"] == cid), None) if d else None
+        if stage == 1:
+            intro("Quelle est l’opération ?", "Ces informations apparaîtront en tête du rapport. Les données affichées sont celles de l’étude ouverte.")
+            mini(p,"title","Nom de l’opération")
+            c1,c2=st.columns([2,1])
+            with c1:
+                mini(p,"number","Numéro d’affaire")
+            with c2:
+                mini(p,"index","Indice du dossier")
+            mini(p,"usage","Usage du bâtiment",options=[HOME,OTHER])
+            mini(p,"mode","Travail à réaliser",options=[CALC,CHECK])
+            more("Coordonnées et observations","Affaire et méthode")
+            more("Créer ou importer une étude","Fichiers")
+        elif stage == 2:
+            intro("Comment l’eau est-elle chauffée ?", "Saisis les températures du réseau et la perte de charge du côté sanitaire au débit de bouclage.")
+            mini(p,"prod_mode","Production",options=[TANK,PLATE,MANUAL])
+            a1,a2=st.columns(2)
+            with a1:
+                mini(p,"start","Départ ECS (°C)",step=.5)
+            with a2:
+                mini(p,"target","Minimum visé (°C)",step=.5)
+            if p["prod_mode"] == PLATE:
+                mini(p,"plate_q","Débit de la fiche (l/h)",step=10.)
+                mini(p,"plate_dp","Perte à ce débit (kPa)",step=.1)
+            elif p["prod_mode"] == TANK:
+                mini(p,"tank_dp","Perte sanitaire (kPa)",step=.1)
+                st.caption("Ne mets 0 que si la perte du ballon est négligeable. Le serpentin primaire est exclu.")
+            else:
+                mini(p,"generator","Perte de la production (kPa)",step=.1)
+            if d:
+                pair([("Débit total",fmt(d["total"],1)+" l/h"),("Perte calculée",fmt(d["production"],2)+" kPa" if d["production"] is not None else "À saisir")])
+            more("Justificatif et pertes communes","Production ECS")
+        elif stage == 3:
+            is_common = bool(row and row["role"]=="Collecteur")
+            subtitle = ("Ce collecteur dessert plusieurs boucles. Mesure chaque trajet une seule fois." if is_common else
+                        "Saisis les deux longueurs séparément. Ajoute une branche directement sur le plan.")
+            intro(current["name"] or "Tronçon à nommer", subtitle)
+            select_guide(nodes,"Tronçon sélectionné")
+            a1,a2=st.columns(2,gap="small")
+            for c,s in zip((a1,a2),("a","r")):
+                with c:
+                    mini(current[s],"L",PIPE_LABEL[s]+" (m)",cid+s,step=1.,help=PIPE_HELP[s])
+                    mini(current[s],"mat","Tube "+("ECS" if s=="a" else "BECS"),cid+s,options=list(TUBES))
+            if row:
+                pair([("Ø "+PIPE_LABEL[s],f"{row[s]['di']:g}/{row[s]['de']:g} mm") for s in ("a","r")])
+                st.caption("Retour de "+fmt(row["q"],1)+" l/h à "+fmt(row["r"]["v"],3)+" m/s. "+("Diamètres automatiques." if is_common and p["mode"]==CALC else "Ø intérieur / extérieur."))
+            else:
+                mini(current,"draw","Débit de puisage de projet (l/s)",cid,step=.01,help="Laisser 0 si le calcul par les appareils est possible.")
+                st.caption("Complète les appareils ou indique un débit de projet justifié.")
+            more("Appareils, isolation et accessoires","Tronçons")
+        elif stage == 4:
+            if tips and cid not in parents:
+                intro("Quelle vanne sur ce retour ?", "Choisis la référence du fabricant. Le réglage dépend du débit de cette boucle.")
+                select_guide(tips,"Retour de boucle")
+                v = current["valve"]
+                choose_model(v,cid+"van","Modèle de vanne",node=cid,quick=True)
+                if v["kind"] == STAT:
+                    mini(v,"measure_mode","Contrôle du débit",cid+"van",options=MEAS_MODES)
+                if v["kind"] in (TA,THERM):
+                    mini(v,"setting","Consigne (°C)",cid+"van",step=.5)
+                    if v["preset"] in THERM_DATA:
+                        pts=THERM_DATA[v["preset"]]["points"]
+                        mini(v,"kv","Point hydraulique",cid+"van",options=list(pts),show=lambda value:pts[value]+" · Kv "+fmt(value,3))
+                if d:
+                    record=next((x for t,x in zip(d["branches"],d["settings"][-len(d["branches"]):]) if t["id"]==cid),None)
+                    if record:
+                        pair([("Débit",fmt(record["q"],1)+" l/h"),("Préréglage",record["setting"])],record["setting"]=="—")
+                        st.caption(record["status"]+" · Δp "+fmt(record["dp"],3)+" kPa · Kv cible "+fmt(record["kv"],4))
+                if v["preset"]:
+                    st.link_button("Fiche constructeur",SOURCES[v["preset"]],icon=":material/open_in_new:",width="stretch")
+                more("Détail du réglage par boucle","Équilibrage")
+            else:
+                intro("Retour commun", "Sélectionne la colonne à régler sur le dessin, ou accède au réglage du retour général.")
+                if tips:
+                    st.button("Voir la première boucle",key=k("first_tip"),on_click=pick,args=(tips[0]["id"],))
+            if not single_return(p):
+                more("Réglage du retour général","Production ECS")
+        elif stage == 5:
+            intro("Que reste-t-il à vérifier ?", "Ouvre une remarque pour accéder directement à la donnée concernée. Les réglages restent à confirmer sur site.")
+            if d:
+                pair([("Écarts",str(len(d["issues"]))),("Réserves",str(len(d["limits"]))),("Conseils",str(len(d["warnings"])))],bool(d["issues"] or d["limits"]))
+                items=d["issues"]+d["limits"]+d["warnings"]
+                if items:
+                    message_link(items[0],"À vérifier","guide")
+                else:
+                    st.success("Aucune remarque dans le périmètre calculé.")
+                st.caption("Point froid au retour de "+d["point"]+". Chemin déterminant vers "+d["critical"]+".")
+            st.button("Voir toutes les remarques",key=k("open_notes"),on_click=link,args=("notes",),width="stretch")
+            more("Vérifier les antennes","Antennes")
+            more("Détail des calculs","Calculs")
+        else:
+            intro("Préparer le rapport", "Choisis le niveau de détail. Le rapport complet reprend le synoptique, les calculs et les réglages des vannes.")
+            if d:
+                pair([("Tronçons",str(len(nodes))),("Boucles",str(len(d["branches"])))])
+                if d["issues"] or d["limits"]:
+                    st.caption(f"Document provisoire · {len(d['issues'])} écart(s) et {len(d['limits'])} réserve(s).")
+                edition_quick=st.radio("Format du rapport",["Rapport détaillé","Fiche de synthèse"],key=k("quick_edition"))
+                detailed=edition_quick=="Rapport détaillé"
+                qt=(d["reference"],detailed,VERSION)
+                if state.get("guide_pdf",(None,))[0]!=qt:
+                    state.pop("guide_pdf",None)
+                if st.button("Générer le rapport",type="primary",icon=":material/picture_as_pdf:",width="stretch",key=k("quick_pdf")):
+                    try:
+                        with st.spinner("Préparation du PDF…"):
+                            state.guide_pdf=(qt,pdf_export(p,d,detailed))
+                    except Exception as exc:
+                        st.error("Édition impossible. "+str(exc))
+                if "guide_pdf" in state:
+                    tag=re.sub(r"[^a-zA-Z0-9_-]","_",p["index"])[:16]
+                    st.download_button("Télécharger le PDF",state.guide_pdf[1],filename+("_Rapport_" if detailed else "_Synthese_")+"Ind"+tag+".pdf",
+                                       mime="application/pdf",on_click="ignore",key=k("save_guide_pdf"),width="stretch")
+            else:
+                st.warning("Le calcul doit être complété avant l’édition.")
+                st.button("Voir la donnée manquante",key=k("blocked_pdf"),on_click=link,args=("notes",))
+            more("Exporter le synoptique","Export du synoptique")
+            more("Vérifier le bilan avant édition","Rapports PDF")
+        prev,next_step=st.columns([1,2.1],gap="small")
+        prev.button("Retour",key="prev_guide",on_click=advance,args=(stage-1,),disabled=stage==1,width="stretch")
+        if stage<6:
+            next_step.button(steps[stage],icon=":material/arrow_forward:",icon_position="right",key="next_guide",
+                             on_click=advance,args=(stage+1,),width="stretch",type="primary")
+        else:
+            next_step.button("Revoir le réseau",on_click=advance,args=(3,),key="review_guide",width="stretch")
+
+    if d:
+        with st.container(key="note_list"):
+            title_notes=f"{verdict(d)}  ·  {len(d['issues'])} écart(s)  ·  {len(d['limits'])} réserve(s)  ·  {len(d['warnings'])} conseil(s)"
+            with st.expander(title_notes,expanded=bool(d["issues"]),icon=":material/fact_check:"):
+                st.caption(f"Point froid au retour de {d['point']}   /   Chemin déterminant vers {d['critical']}   /   {d['iterations']} passe(s)   /   Étude {d['reference']}")
+                if p["loop_only"]:
+                    st.caption(scope_text(p))
+                st.caption("Clique sur une remarque pour ouvrir la donnée concernée. Aucun réglage ne sera modifié automatiquement.")
+                for group, tag in [("issues", "Écart"), ("limits", "Réserve"), ("warnings", "Conseil")]:
+                    for index, item in enumerate(d[group]):
+                        message_link(item, tag, group + str(index))
+                st.caption("Avant tout réglage ou commande, lever les écarts et réserves et valider les hypothèses du projet.")
+    with st.container(key="detailbox"):
+        heading,up=st.columns([5,1.3],vertical_alignment="center")
+        with heading:
+            st.html('<div class="hx-subtitle">Détails de l’étude <small>Paramètres, calculs et éditions</small></div>')
+        up.button("Retour au plan",key="up_guide",on_click=link,args=("top",),icon=":material/arrow_upward:",width="stretch")
+        net, balance, ends_tab, prod, results, library, report, plan, info, files = st.tabs(
+            ["Tronçons","Équilibrage","Antennes","Production ECS","Calculs","Vannes ECS","Rapports PDF",
+             "Export du synoptique","Affaire et méthode","Fichiers"]
+        )
+    with files:
+        with st.expander("Ouvrir ou créer une étude",expanded=True):
             st.caption("Télécharger le JSON avant de remplacer la session.")
             src = st.selectbox(
                 "Modèle",
@@ -4084,9 +4596,12 @@ def main():
                         }[src]()
                     state.pop("hydro_undo", None)
                     replace(data)
+                    state.stage = 1 if src=="Étude vierge" else 3
+                    state.scroll_area="top"
                     st.rerun()
                 except (ValueError, TypeError, OverflowError, RecursionError) as err:
                     st.error("Import impossible. " + str(err))
+    with prod:
         field(p, "mode", "Mode", options=[CALC, CHECK])
         st.caption(
             "Vérification : fixer les tubes et les débits de fin de boucle."
@@ -4169,22 +4684,7 @@ def main():
             help="Hors production, vanne générale et accessoires déjà saisis.",
         )
         st.caption("Les sélections et calculs restent dans cette session. Conserver un JSON par indice.")
-    esc = html.escape
-    st.markdown(
-        f'<div class="hero"><div><small>EAU CHAUDE SANITAIRE  /  {esc(p["mode"].upper())}</small><br><strong>{esc(p["title"])}</strong><br><small>{esc(p["number"])}   ·   Ind. {esc(p["index"])}    ·    {len(nodes)} tronçon(s)</small></div><div class="brand"><span style="color:#c4152c">R</span>ihet</div></div>',
-        unsafe_allow_html=True,
-    )
-    st.write("")
-    d = None
-    try:
-        d = compute(p)
-    except (InputError, ArithmeticError) as err:
-        with st.container(key="note_list"):
-            st.error("Calcul suspendu. " + str(err))
-            if err.args and isinstance(err.args[0], Finding):
-                message_link(err.args[0], "Corriger", "suspended")
-    if d:
-        with st.sidebar:
+        if d:
             st.caption("Au débit de " + fmt(d["total"], 1) + " l/h")
             if single_return(p):
                 st.caption("Production " + fmt(d["production"],3) + " kPa • Une vanne de retour")
@@ -4199,125 +4699,6 @@ def main():
                 st.caption(
                     "Kv général " + fmt(d["general_kv"], 4) + "  •  Préréglage " + d["settings"][0]["setting"]
                 )
-        for box, (label, val) in zip(
-            st.columns(5),
-            [
-                ("Bouclage", fmt(d["total"], 1) + " l/h"),
-                ("Point froid", fmt(d["cold"]) + " °C"),
-                ("Retour général", fmt(d["return_t"]) + " °C"),
-                ("Déperditions", fmt(d["watts"], 0) + " W"),
-                (
-                    "HMT de diagnostic" if d["issues"] else "HMT indicative",
-                    fmt(d["hmt"]) + " mCE" if d["hmt"] is not None else "Incomplète",
-                ),
-            ],
-        ):
-            box.metric(label, val)
-        summary = f"{verdict(d)}  ·  {len(d['issues'])} écart(s), {len(d['limits'])} réserve(s), {len(d['warnings'])} conseil(s)"
-        if d["issues"]:
-            st.error(summary)
-            message_link(d["issues"][0], "Premier écart", "first")
-        elif d["limits"]:
-            st.warning(summary)
-        else:
-            st.info(summary)
-        st.caption(
-            f"Point froid au retour de {d['point']}   /   Chemin déterminant vers {d['critical']}   /   {d['iterations']} passe(s)   /   Étude {d['reference']}"
-        )
-        if p["loop_only"]:
-            st.caption(scope_text(p))
-        with st.container(key="note_list"):
-            with st.expander("Écarts, réserves et conseils", expanded=False):
-                st.caption(
-                    "Cliquer sur une remarque pour ouvrir la donnée concernée. Aucun réglage ne sera modifié automatiquement."
-                )
-                for group, tag in [("issues", "Écart"), ("limits", "Réserve"), ("warnings", "Conseil")]:
-                    for index, item in enumerate(d[group]):
-                        message_link(item, tag, group + str(index))
-                st.caption(
-                    "Avant tout réglage ou commande, lever les écarts et réserves et valider les hypothèses du projet."
-                )
-    filename = (
-        "HydroECS_" + re.sub(r"[^a-zA-Z0-9_-]", "_", p["number"] or "etude")[:40] + "_" + fingerprint(p)
-    )
-    st.sidebar.download_button(
-        "Sauvegarder l’étude JSON",
-        encode(p),
-        filename + ".json",
-        "application/json",
-        type="primary",
-        key=k("json"),
-    )
-
-    # Les événements sont consommés avant le calcul afin d'éviter une image de retard.
-    def diagram_changed():
-        evt = state["hydro_map"].get("command")
-        if not isinstance(evt, dict):
-            return
-        try:
-            current = state.study
-            stamp = fingerprint(current)
-            require(
-                evt.get("revision") == state.generation + "-" + stamp,
-                "Étude actualisée entre-temps. Réessayer la commande.",
-            )
-            ids = [t["id"] for t in current["nodes"]]
-            choice = evt.get("id")
-            require(choice in ids, "Le tronçon sélectionné a changé.")
-            op = evt.get("op")
-            if op == "select":
-                state.selection = choice
-                state[state.generation + "-node"] = choice
-                state[state.generation + "-tap_node"] = choice
-            elif op == "undo":
-                snap = state.get("hydro_undo")
-                require(snap and snap[0] == stamp, "Annulation indisponible après modification des données.")
-                replace(snap[1], snap[2])
-                state.pop("hydro_undo", None)
-            else:
-                changed, selected = map_command(current, evt)
-                state.hydro_undo = (fingerprint(changed), current, state.selection)
-                replace(changed, selected)
-        except (InputError, TypeError, KeyError, ValueError) as err:
-            state.message = str(err)
-
-    try:
-        hydromap = st.components.v2.component("rihet_hydraulic", html=MAP_HTML, css=MAP_CSS, js=MAP_JS)
-        stamp = fingerprint(p)
-        if state.get("hydro_undo") and state.hydro_undo[0] != stamp:
-            state.pop("hydro_undo", None)
-        hydromap(
-            data=dict(
-                svg=hydraulic_svg(p, d, state.selection, True),
-                nodes=map_defaults(p),
-                iso=ISO_OPTIONS,
-                fitNames={k: info[0] for k, info in FITTINGS.items()},
-                margin=p["margin"],
-                selected=state.selection,
-                project=state.generation,
-                revision=state.generation + "-" + stamp,
-                undo=bool(state.get("hydro_undo")),
-                auto=p["mode"] == CALC,
-                valid=bool(d),
-            ),
-            key="hydro_map",
-            on_command_change=diagram_changed,
-        )
-    except InputError as err:
-        st.warning("Synoptique en attente. " + str(err))
-
-    net, balance, ends_tab, plan, results, report, info, library = st.tabs(
-        [
-            "Tronçons",
-            "Équilibrage",
-            "Antennes",
-            "Export du synoptique",
-            "Calculs",
-            "Rapports PDF",
-            "Affaire et méthode",
-            "Vannes ECS",
-        ]
-    )
     with library:
         st.subheader("Vannes d’équilibrage ECS")
         st.caption(f"{len(CATALOG)} références documentées • Consultation indépendante de l’étude. Pour changer la vanne d’une boucle, ouvrir Équilibrage.")
@@ -4671,7 +5052,7 @@ def main():
         st.subheader("Équilibrage des retours")
         st.caption(
             "Une seule vanne équipe le retour de cette boucle. Sélectionner son modèle sur la ligne ci-dessous."
-            if single_return(p) else "Le réglage général se saisit dans le menu latéral. Sélectionne une vanne sur chaque ligne de ce tableau. Le modèle et la méthode de contrôle de la boucle sélectionnée se règlent sous le tableau."
+            if single_return(p) else "Le retour commun se règle dans l’onglet Production ECS. Sélectionne une vanne sur chaque ligne de ce tableau. Le modèle et la méthode de contrôle de la boucle sélectionnée se règlent sous le tableau."
         )
         if d and not single_return(p):
             common = d["settings"][0]
@@ -4956,7 +5337,7 @@ def main():
         else:
             if p["mode"] == CALC and not d["issues"]:
                 st.caption(
-                    "Le JSON de vérification reprend les tubes sélectionnés et les débits calculés en fin de boucle. Enregistrez-le puis ouvrez-le depuis la barre latérale pour saisir les relevés de chantier."
+                    "Le JSON de vérification reprend les tubes sélectionnés et les débits calculés en fin de boucle. Enregistrez-le puis ouvrez-le dans l’onglet Fichiers pour saisir les relevés de chantier."
                 )
                 st.download_button(
                     "Créer une copie de vérification JSON",
@@ -5081,6 +5462,10 @@ def main():
             "[Guide Cegibat](https://cegibat.grdf.fr/sites/default/files/assets/GUIDE%20bouclage-Fev%202021-FF.pdf)  •  [Notice IMI](https://cdn.tessa.imihy.eimed-project.de/608048/TA-Therm_ZERO_FR_low.pdf)  •  [Arrêté du 23 juin 1978](https://www.legifrance.gouv.fr/loda/id/LEGITEXT000006074117)"
         )
 
+    area = state.pop("scroll_area",None)
+    if area and not jump:
+        scroll = st.components.v2.component("rihet_section",html="<span></span>",js=SECTION_JS)
+        scroll(data=dict(area=area),key="section_"+uid())
     if jump:
         locate = st.components.v2.component(
             "rihet_navigate", html='<span aria-hidden="true"></span>', js=NAV_JS
