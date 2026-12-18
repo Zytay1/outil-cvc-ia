@@ -17,7 +17,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.8.0"
+VERSION = "2.8.2"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -852,6 +852,8 @@ def validate_schema(data):
 
     def check(v, model, key):
         msg = f"Structure ou valeur invalide pour « {key} »."
+        if key == "tank_dp" and v is None:
+            return  # donnée manquante, HMT non calculable
         if isinstance(model, dict):
             require(isinstance(v, dict) and set(v) == set(model), msg)
             for k, example in model.items():
@@ -1153,6 +1155,11 @@ def inlet_draw(p, N, ch, order):
                 i,
             ),
         )
+        # En vérification seule des boucles, les sections sont imposées.
+        # Le débit sanitaire de pointe ne sert pas au calcul en circulation.
+        if not manual and p["mode"] == CHECK and p["loop_only"] and p["usage"] == OTHER:
+            out[i] = dict(draw=0., count=count, weight=weight, manual=False)
+            continue
         if not manual:
             require(
                 p["usage"] == HOME,
@@ -1395,6 +1402,13 @@ def compute(p):
             if not a["source"].strip():
                 limits.append(Finding(tag + "source de la perte de charge à préciser.", "source", i, a["id"]))
     draw, w = inlet_draw(p, N, ch, order)
+    if verify and p["loop_only"] and p["usage"] == OTHER:
+        first_missing = next((i for i in order if not draw[i]["draw"]), None)
+        if first_missing is not None:
+            limits.append(Finding(
+                "Calcul de circulation seule. Le puisage et les vitesses de pointe ne sont pas vérifiés sur les sections sans débit sanitaire de projet.",
+                "draw", first_missing, tip="Le débit de bouclage ne remplace pas le débit de puisage. Pour contrôler le puisage, fournir les débits de projet par tronçon."
+            ))
     warnings.extend(w)
     diam = {}
     candidates = {}
@@ -3894,7 +3908,7 @@ def main():
     def replace(data, select=None):
         state.pop("valve_choices", None)
         state.study = data
-        state.selection = select or data["nodes"][0]["id"]
+        state.selection = select if select in {n["id"] for n in data["nodes"]} else data["nodes"][0]["id"]
         state.generation = uid()
 
     if "study" not in state:
@@ -3910,6 +3924,17 @@ def main():
 
     def k(s):
         return prefix + s
+
+    # Un événement du formulaire précédent peut arriver après un import.
+    active_ids = {n["id"] for n in nodes}
+    if state.get("selection") not in active_ids:
+        state.selection = nodes[0]["id"]
+    for field_key in (k("node"), k("tap_node")):
+        if field_key in state and state[field_key] not in active_ids:
+            state[field_key] = state.selection
+
+    def current_node(node):
+        return prefix == state.generation + "-" and node in active_ids
 
     # Les clics ne modifient que l'interface, jamais les hypothèses de l'étude.
     def go_to(label, field, node, scope, hint):
@@ -3992,6 +4017,7 @@ def main():
                 state.message = "Saisie numérique hors domaine. La valeur précédente est conservée."
                 return
             if value is None and key not in (
+                "tank_dp",
                 "general_kv",
                 "generator",
                 "plate_dp",
@@ -4091,6 +4117,8 @@ def main():
             )
 
     def switch():
+        if not current_node(state.get(k("node"))):
+            return
         state.selection = state[k("node")]
         state[k("tap_node")] = state.selection
 
@@ -4144,7 +4172,7 @@ def main():
             for attr in v:
                 state.pop(k(scope + "-" + attr), None)
                 state.pop(k(scope + "-" + attr)+"-guide", None)
-            if node and not intermediate:
+            if node and not intermediate and current_node(node):
                 state.selection = node
                 state[k("node")] = node
                 state[k("tap_node")] = node
@@ -4274,6 +4302,8 @@ def main():
     parents = {t["parent"] for t in nodes}
     tips = [n for n in nodes if n["id"] not in parents]
     def pick(node):
+        if not current_node(node):
+            return
         state.selection = node
         for ctl in ("node", "tap_node"):
             state[k(ctl)] = node
@@ -4343,6 +4373,8 @@ def main():
         for no, (col, title) in enumerate(zip(st.columns(6,gap="small"),steps),1):
             col.button(title,key="stage"+str(no),type="primary" if stage==no else "secondary",
                        on_click=advance,args=(no,),width="stretch")
+    if p["mode"] == CHECK and p["loop_only"] and p["usage"] == OTHER and any(not n["draw"] for n in nodes):
+        st.caption("Circulation seule • Les tirets de la ligne A correspondent à un puisage non renseigné. La vitesse de circulation à l’aller est affichée sous la ligne R.")
     if d:
         with st.container(key="kpis"):
             for box, (label, val) in zip(st.columns(5), [
@@ -4451,7 +4483,7 @@ def main():
                 mini(p,"plate_dp","Perte à ce débit (kPa)",step=.1)
             elif p["prod_mode"] == TANK:
                 mini(p,"tank_dp","Perte sanitaire (kPa)",step=.1)
-                st.caption("Ne mets 0 que si la perte du ballon est négligeable. Le serpentin primaire est exclu.")
+                st.caption("Laisse vide si la perte est inconnue. Indique 0 uniquement si elle est négligeable. Le serpentin primaire est exclu.")
             else:
                 mini(p,"generator","Perte de la production (kPa)",step=.1)
             if d:
@@ -4583,7 +4615,10 @@ def main():
                 if src == "Fichier JSON"
                 else None
             )
-            if st.button("Remplacer l’étude ouverte", key=k("replace")):
+            def load_study():
+                # Appliquer le changement avant le rendu du plan et des liens.
+                src = state[k("source")]
+                upload = state.get(k("upload"))
                 try:
                     if src == "Fichier JSON":
                         require(upload is not None, "Charger un fichier JSON.")
@@ -4598,9 +4633,13 @@ def main():
                     replace(data)
                     state.stage = 1 if src=="Étude vierge" else 3
                     state.scroll_area="top"
-                    st.rerun()
+                    for stale in ("guide_pdf","current_report","jump","return_notes","jump_request","return_point","file_error"):
+                        state.pop(stale, None)
                 except (ValueError, TypeError, OverflowError, RecursionError) as err:
-                    st.error("Import impossible. " + str(err))
+                    state["file_error"] = "Import impossible. " + str(err)
+            st.button("Remplacer l’étude ouverte", key=k("replace"), on_click=load_study)
+            if "file_error" in state:
+                st.error(state.pop("file_error"))
     with prod:
         field(p, "mode", "Mode", options=[CALC, CHECK])
         st.caption(
@@ -4630,7 +4669,7 @@ def main():
         if p["prod_mode"] == TANK:
             field(p, "tank_dp", "Perte du ballon côté sanitaire (kPa)", step=0.1)
             st.caption(
-                "0 kPa proposé si le passage par le ballon est négligeable. Exclure le serpentin primaire."
+                "Laisser vide si la perte est inconnue. Indiquer 0 si elle est négligeable. Exclure le serpentin primaire."
             )
         elif p["prod_mode"] == PLATE:
             field(p, "plate_dp", "Perte constructeur côté ECS (kPa)", step=0.1)
@@ -5188,6 +5227,8 @@ def main():
                 )
 
             def change_tap():
+                if not current_node(state.get(k("tap_node"))):
+                    return
                 state.selection = state[k("tap_node")]
                 state[k("node")] = state.selection
 
