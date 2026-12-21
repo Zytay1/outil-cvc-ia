@@ -17,7 +17,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.8.6"
+VERSION = "2.8.7"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -1155,46 +1155,18 @@ def inlet_draw(p, N, ch, order):
                 i,
             ),
         )
-        # En vérification seule des boucles, les sections sont imposées.
-        # Le débit sanitaire de pointe ne sert pas au calcul en circulation.
-        if not manual and p["mode"] == CHECK and p["loop_only"] and p["usage"] == OTHER:
-            out[i] = dict(draw=0., count=count, weight=weight, manual=False)
-            continue
         if not manual:
-            require(
-                p["usage"] == HOME,
-                Finding(msg + "renseigner le débit de puisage de projet pour cet usage.", "draw", i),
-            )
-            require(
-                not any(out[c]["manual"] for c in ch[i]),
-                Finding(
-                    msg + "confirmer le débit total de puisage en amont des valeurs imposées.", "draw", i
-                ),
-            )
             if count > 5:
                 q = gross * 0.8 / math.sqrt(count - 1)
-            else:
-                coeff = f" Coefficients cumulés : {weight:g}." if weight is not None else ""
-                require(
-                    count and n["min_a"] > 0,
-                    Finding(
-                        msg
-                        + f"{count} appareil(s)."
-                        + coeff
-                        + " Renseigner le Ø minimal issu de l’abaque P1-1 ou un débit de projet justifié.",
-                        "min_a" if count else "draw",
-                        i,
-                        tip="Saisir le débit de projet ou compléter les appareils et, pour un petit groupe, le diamètre minimal justifié.",
-                    ),
-                )
-                q = 0.0
-                warnings.append(
-                    Finding(
-                        msg + "dimensionné par Ø d’abaque saisi. Vitesse de puisage non évaluée sans débit.",
-                        "draw",
-                        i,
-                    )
-                )
+            elif count:
+                # Hypothèse prudente : tous les appareils du petit groupe.
+                q = gross
+                if n["min_a"] <= 0:
+                    warnings.append(Finding(msg + "Petit groupe : débit brut retenu ; diamètre minimal d’abaque à confirmer.", "min_a", i))
+            elif not p["loop_only"] or p["mode"] != CHECK:
+                require(n["min_a"] > 0, Finding(msg + "Renseigner les appareils ou un débit de projet.", "draw", i))
+            if any(out[c]["manual"] for c in ch[i]):
+                warnings.append(Finding(msg + "Confirmer le débit total en amont des valeurs imposées.", "draw", i))
         if manual and count <= 5 and n["min_a"] <= 0:
             warnings.append(
                 Finding(msg + "débit imposé. Vérifier le Ø minimal de l’aller auprès du BE.", "min_a", i)
@@ -1238,7 +1210,7 @@ def compute(p):
     if p["usage"] == OTHER:
         limits.append(
             Finding(
-                "Hors habitation/bureaux. Critères techniques de comparaison à confirmer au marché.",
+                "Hors habitation/bureaux : débit automatique indicatif selon 0,8/√(N−1) au-delà de 5 appareils, débit brut sinon. Simultanéité à valider par le BE.",
                 "usage",
                 tip="Vérifier l’usage et les hypothèses du marché. Cette réserve reste affichée hors habitation et bureaux.",
             )
@@ -2116,7 +2088,7 @@ def tables(p, d):
     )
     add(
         "Entrées de calcul",
-        "Tronçon|Appareils desservis|Nombre total|Coeff. usage|Ø mini mm|V max m/s|Projet l/s|BECS saisi l/h",
+        "Tronçon|Appareils desservis|Nombre total|Coeff. usage|Ø mini mm|V max m/s|Puisage retenu l/s|BECS saisi l/h",
         [
             [
                 x["name"],
@@ -2125,7 +2097,7 @@ def tables(p, d):
                 fmt(x["weight"], 1),
                 fmt(N[x["id"]]["min_a"] or None),
                 fmt(N[x["id"]]["vmax"]),
-                fmt(N[x["id"]]["draw"] or None, 3),
+                fmt(x["draw"] or None, 3) + (" (imposé)" if x["manual"] else " (auto)"),
                 fmt(N[x["id"]]["q"] or None),
             ]
             for x in d["rows"]
@@ -2862,7 +2834,7 @@ NOTES = [
     "Eau à 1 000 kg/m³ et 4 180 J/(kg.K). Température calculée par intégration exponentielle à Ul constant par tronçon, mélange pondéré par les débits.",
     "Initialisation au demi-écart sur la partie propre des boucles, seuil 0,20 m/s puis itérations sur le point froid. 0,50 m/s conseillé en retour de boucle. Collecteur BECS strictement sous 1 m/s. Aller ECS commun selon P1-1 § 3.1, 2 m/s en sous-sol, vide sanitaire ou local technique, 1,5 m/s en colonne montante.",
     "Darcy-Weisbach, viscosité approchée à la température moyenne, 64/Re sous 2 300 puis Colebrook. Les kPa incluent les majorations et accessoires renseignés. Les pertes des chemins excluent la vanne terminale, le générateur et les équipements généraux distincts.",
-    "L'aller au puisage est un préchoix sur vitesse ou minimum saisi. Vérifier NF DTU 60.11 P1-1, pression disponible, simultanéité et abaque des petits groupes. Guide Cegibat, Le dimensionnement des réseaux bouclés, p. 42 à 47.",
+    "Puisage automatique : somme des débits unitaires × 0,8/√(N−1) si N > 5, somme brute sinon ; hors habitation/bureaux, estimation à valider. Débit imposé prioritaire. L'aller au puisage est un préchoix sur vitesse ou minimum saisi. Vérifier NF DTU 60.11 P1-1, pression disponible, simultanéité et abaque des petits groupes. Guide Cegibat, Le dimensionnement des réseaux bouclés, p. 42 à 47.",
     "Organes statiques selon données saisies. IMI TA-Therm ZERO DN 15/20, notice TA-Therm_ZERO_FR_low.pdf p. 2, Kv 0,30 au préréglage. Aucune simulation dynamique de régulateur, du mitigeur ou du générateur.",
     "Arrêté du 23 juin 1978 modifié, art. 36. Vérifier l'applicabilité aux points à risque, volumes, stockage, dispositifs anti-brûlure et températures réelles. Contrôles de projet des tubes finaux à 8 m et 3 l. Ne vaut pas attestation de conformité.",
 ]
@@ -4381,8 +4353,8 @@ def main():
         for no, (col, title) in enumerate(zip(st.columns(6,gap="small"),steps),1):
             col.button(title,key="stage"+str(no),type="primary" if stage==no else "secondary",
                        on_click=advance,args=(no,),width="stretch")
-    if p["mode"] == CHECK and p["loop_only"] and p["usage"] == OTHER and any(not n["draw"] for n in nodes):
-        st.caption("Circulation seule • Les tirets de la ligne A correspondent à un puisage non renseigné. La vitesse de circulation à l’aller est affichée sous la ligne R.")
+    if p["usage"] == OTHER:
+        st.caption("Puisage automatique indicatif hors habitation/bureaux : simultanéité à valider par le BE. Débit imposé prioritaire.")
     if d:
         with st.container(key="kpis"):
             for box, (label, val) in zip(st.columns(5), [
@@ -5004,7 +4976,7 @@ def main():
                     )
         with st.expander("Puisage et appareils", expanded=not d):
             st.caption(
-                "Débit de projet de toute la section, hors circulation. Pour ≤ 5 appareils, saisir le diamètre minimal lu dans l’abaque ou un débit justifié. Saisir le total des appareils alimentés par ce tronçon, aval compris. Aucun cumul automatique."
+                "Débit de projet de toute la section, hors circulation. Pour ≤ 5 appareils, le débit brut est retenu par prudence ; confirmer le diamètre minimal d’abaque. Pour les autres usages, le débit automatique est indicatif. Saisir le total des appareils alimentés par ce tronçon, aval compris. Aucun cumul automatique."
             )
             c1, c2, c3 = st.columns(3)
             with c1:
@@ -5220,7 +5192,7 @@ def main():
         )
         if p["loop_only"]:
             st.info(
-                "Seul le bouclage est étudié. Décoche cette option pour afficher les antennes et contrôler les puisages. Les données restent enregistrées."
+                "Les antennes sont exclues. Le débit et la vitesse de puisage des tronçons restent calculés. Les données restent enregistrées."
             )
         else:
             with st.expander("Exemple de saisie • une douche à 4 m de la colonne"):
