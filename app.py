@@ -17,7 +17,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.8.5"
+VERSION = "2.8.6"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -4010,6 +4010,9 @@ def main():
         twin = basic if quick else basic + "-guide"
 
         def save():
+            # Un clic sur une remarque peut retirer un widget avant son callback.
+            if prefix != state.get("generation", "") + "-" or keyw not in state:
+                return
             value = state[keyw]
             if type(value) is float and (not math.isfinite(value) or abs(value) > 1e7):
                 state[keyw] = obj[key]
@@ -4154,6 +4157,8 @@ def main():
         key = k(scope + "-model") + ("-guide" if quick else "")
 
         def update_valve():
+            if prefix != state.get("generation", "") + "-" or key not in state:
+                return
             selected = state.get(key)
             if selected not in options:
                 selected = MISSING
