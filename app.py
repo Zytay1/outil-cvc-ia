@@ -17,7 +17,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.8.2"
+VERSION = "2.8.4"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -777,6 +777,7 @@ def demonstration():
             n["fixtures"].update({"Évier": 0, "Baignoire ≤ 150 l": 2})
         n["valve"].update(kind=STAT, name="Exemple statique", kv=1.5)
         p["nodes"].append(n)
+    root["fixtures"] = {k: sum(n["fixtures"][k] for n in p["nodes"][1:]) for k in APPS}
     return p
 
 
@@ -1134,14 +1135,13 @@ def interp(x, pts):
 
 def inlet_draw(p, N, ch, order):
     """Réseau aller au puisage. Un débit manuel concerne toute la section."""
-    aggregates = {}
     out = {}
     warnings = []
     for i in reversed(order):
         n = N[i]
         msg = n["name"] + " — "
-        apps = {k: n["fixtures"][k] + sum(aggregates[c][k] for c in ch[i]) for k in APPS}
-        aggregates[i] = apps
+        # Quantités totales desservies, déjà cumulées par le rédacteur.
+        apps = n["fixtures"]
         count = sum(apps.values())
         gross = sum(v * APPS[k][0] for k, v in apps.items())
         weight = None if apps["Bac à laver"] else sum(v * (APPS[k][1] or 0) for k, v in apps.items())
@@ -2116,7 +2116,7 @@ def tables(p, d):
     )
     add(
         "Entrées de calcul",
-        "Tronçon|Appareils locaux|Nombre aval inclus|Coeff. usage|Ø mini mm|V max m/s|Projet l/s|BECS saisi l/h",
+        "Tronçon|Appareils desservis|Nombre total|Coeff. usage|Ø mini mm|V max m/s|Projet l/s|BECS saisi l/h",
         [
             [
                 x["name"],
@@ -2517,7 +2517,36 @@ def _map_drawing(svg, area, room):
     return [Plan(box) for box in windows]
 
 
-def pdf_export(p, d, detailed=True):
+PDF_SECTIONS = (
+    "Synoptique hydraulique", "Justification de la HMT", "Débits et températures",
+    "Aller ECS · canalisations", "Retour BECS · canalisations", "Pertes de charge au bouclage",
+    "Équilibrage des chemins", "Organes et justificatifs", "Réglages de chantier",
+    "Hypothèses par tronçon", "Entrées de calcul", "Coudes et tés au débit de bouclage",
+    "Accessoires localisés", "Antennes non bouclées", "Méthode et domaine de validité",
+)
+
+
+def clean_pdf_text(value):
+    text = str(value)
+    for old, new in (("Consigne à vérifier", "Consigne déclarée"),
+                     ("Interpolation à confirmer", "Interpolation non validée"),
+                     ("Seuil 1 mm à vérifier", "Seuil 1 mm non documenté"),
+                     ("Référence à compléter", "Référence incomplète"),
+                     ("recensement à confirmer", "recensement non confirmé"),
+                     ("hypothèses à vérifier sur site", "hypothèses de calcul")):
+        text = text.replace(old, new)
+    return re.sub(r"(?:^|(?<=\. ))(?:Vérifier|Contrôler|Revérifier) [^.]*\.?", "", text).strip()
+
+
+def pdf_section_choices(st, key, detailed):
+    st.caption("La synthèse générale reste incluse. Sélectionne les chapitres à ajouter.")
+    with st.expander("Personnaliser le contenu du PDF", expanded=True):
+        return tuple(title for i, title in enumerate(PDF_SECTIONS)
+                     if st.checkbox(title, value=detailed, key=f"{key}_{detailed}_{i}"))
+
+
+def pdf_export(p, d, detailed=True, sections=None):
+    sections = set(PDF_SECTIONS if detailed else () ) if sections is None else set(sections)
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, PageBreak
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.colors import HexColor
@@ -2586,7 +2615,6 @@ def pdf_export(p, d, detailed=True):
             height - 33,
             "BOUCLAGE ECS     /     " + ("RAPPORT DÉTAILLÉ" if detailed else "FICHE DE SYNTHÈSE"),
         )
-        canv.drawRightString(width - 40, height - 34, plain(verdict(d)).upper())
         canv.setFont("Helvetica", 8)
         canv.drawString(
             40,
@@ -2604,6 +2632,9 @@ def pdf_export(p, d, detailed=True):
     story = []
 
     def line(s, sz=10, bd=False, color=ink, gap=5):
+        s = clean_pdf_text(s)
+        if not s.strip():
+            return
         block = para(s, sz, bd, color)
         block.style.spaceAfter = gap
         story.append(block)
@@ -2611,7 +2642,7 @@ def pdf_export(p, d, detailed=True):
     def tab(title, headers, rows):
         story.append(para(title, 12, True, green, True))
         data = [[para(x, 8.4, True, "#FFFFFF") for x in headers]]
-        data += [[para(x, 8.5, j == 0) for j, x in enumerate(row)] for row in rows]
+        data += [[para(clean_pdf_text(x), 8.5, j == 0) for j, x in enumerate(row)] for row in rows]
         ratios = [
             min(2.4, max(1.0, max(len(str(v[j])) for v in [headers] + rows) / 16))
             for j in range(len(headers))
@@ -2694,162 +2725,130 @@ def pdf_export(p, d, detailed=True):
     )
     if p["notes"]:
         line(p["notes"])
-    line("Contrôles avant diffusion", 12, True, red)
-    if not any(d[z] for z in ("issues", "limits", "warnings")):
-        line("Aucune remarque dans le périmètre calculé. Validation du bureau d’études requise.", 9)
-    for k, label in [("issues", "Écart"), ("limits", "Réserve"), ("warnings", "Vigilance")]:
-        for item in d[k]:
-            line(label + " — " + item, 9, False, red if k == "issues" else ink, 3)
-    line(
-        "Les résultats sont conditionnés par les hypothèses saisies. Une valeur absente reste à documenter. Une étude avec écarts ou réserves ne doit pas servir à commander ou régler un équipement.",
-        9,
-        True,
-    )
-    if not detailed:
-        pdf.build(story, onFirstPage=frame, onLaterPages=frame)
-        return out.getvalue()
-    story.append(PageBreak())
-    # Source unique pour l'affichage, le SVG téléchargeable et le rapport.
-    drawings = _map_drawing(hydraulic_svg(p, d), area, 422)
-    for idx, drawing in enumerate(drawings):
-        heading = "Synoptique hydraulique"
-        if len(drawings) > 1:
-            heading += "  /  " + (
-                "Vue d’ensemble" if not idx else f"Agrandissement {idx} sur {len(drawings)-1}"
-            )
-        line(heading, 16, True)
-        line(
-            "RÉSEAU • A = aller ECS au puisage (l/s)   /   R = retour BECS (l/h)   /   Ø intérieur et extérieur (mm)   /   Vitesses (m/s)   /   Étoile = chemin déterminant",
-            9,
-        )
-        story.append(drawing)
-        story.append(PageBreak())
-    detail, costs = pressure_breakdown(p, d)
-    line("Justification de la hauteur manométrique", 16, True)
-    line(
-        "La HMT résulte du chemin le plus pénalisant, vanne terminale incluse, auquel s’ajoutent les pertes communes. Les branches en parallèle ne s’additionnent pas. Conversion retenue : 1 mCE = 9,81 kPa.",
-        9.5,
-    )
-    if d["hmt"] is None:
-        line(
-            "HMT incomplète. Le chemin présenté est provisoire. Les données absentes ne sont pas assimilées à zéro.",
-            11,
-            True,
-            red,
-        )
-    else:
-        line(
-            f"Point de calcul    {fmt(d['total'],2)} l/h    /    {fmt(d['total']/1000,4)} m³/h    /    {fmt(d['hmt'],2)} mCE    /    {fmt(d['hmt']*G,3)} kPa",
-            12,
-            True,
-            red,
-        )
-    tab("Décomposition des pertes", ["Poste", "Donnée retenue", "Perte en kPa", "Hauteur en mCE"], costs)
-    tab(
-        "Chemin vers " + d["critical"],
-        ["Tronçon", "Débit l/h", "Aller ECS kPa", "Retour BECS kPa", "Total kPa", "Cumul kPa"],
-        detail,
-    )
-    line(
-        "Pour un organe caractérisé par un Kv, la perte en kPa vaut 100 × (Q / Kv)², avec Q en m³/h. Une vanne thermostatique est évaluée au seul point de fonctionnement déclaré.",
-        9,
-    )
-    line(
-        "Le cumul du réseau inclut les pertes linéaires, les majorations, les raccords et les accessoires localisés. Chaque tronçon est évalué à son débit propre.",
-        9,
-    )
-    story.append(PageBreak())
-    line("Bilan thermique et hydraulique", 16, True)
-    line(
-        f"Longueur aller ECS    {fmt(sum(n['a']['L'] for n in p['nodes']))} m      /      Longueur retour BECS    {fmt(sum(n['r']['L'] for n in p['nodes']))} m      /      Chute de température globale    {fmt(p['start']-d['return_t'])} K",
-        10,
-        True,
-        green,
-    )
-    line(
-        f"Déperditions aller ECS    {fmt(sum(r['a']['w'] for r in d['rows']),1)} W      /      Retour BECS    {fmt(sum(r['r']['w'] for r in d['rows']),1)} W      /      Total    {fmt(d['watts'],1)} W",
-        10,
-    )
-    line(
-        "ECS désigne le réseau aller et BECS le retour du bouclage. Les longueurs sont mesurées séparément. Di et De sont les diamètres intérieur et extérieur. Un tiret indique une valeur absente ou sans objet.",
-        9,
-    )
-    groups = tables(p, d)
-    for title, headers, rows in groups[:3]:
-        tab(title, headers, rows)
-    story.append(PageBreak())
-    line("Pertes de charge et équilibrage", 16, True)
-    for title, headers, rows in groups[3:5] + groups[-2:-1]:
-        tab(title, headers, rows)
-    story.append(PageBreak())
-    line("Fiche de réglage chantier", 16, True)
-    line(
-        p["title"] + "   /   " + p["number"] + "   /   Ind. " + p["index"] + "   /   " + p["day"],
-        10,
-        True,
-        green,
-    )
-    if d["issues"] or d["limits"]:
-        line("DOCUMENT PROVISOIRE • Lever les écarts et réserves avant tout réglage.", 11, True, red)
-    line(
-        "Une seule vanne sur le retour de la boucle, comptée une fois au débit de circulation sans puisage."
-        if single_return(p) else "Débit de circulation sans puisage. La première ligne concerne uniquement le retour commun. Les autres lignes concernent les retours des boucles terminales. La Δp minimale de projet dépend de la méthode de contrôle ; elle ne remplace ni la notice de la vanne ni la plage de l’appareil de mesure.",
-        9,
-    )
-    tab(*groups[-1])
-    gv = valve() if single_return(p) else p["general_valve"]
-    if gv["kind"] == STAT:
-        line(
-            "Vanne du retour général • "
-            + valve_label(gv)
-            + "   /   Kvs "
-            + fmt(gv["kv"], 3)
-            + "   /   Seuil 1 mm en tours "
-            + fmt(gv["passage"] or None, 3)
-            + "   /   "
-            + valve_source(gv),
-            9,
-        )
-    line(
-        "Les tours sont interpolés sur la courbe de chaque vanne statique. Un tiret indique un réglage indisponible. Les consignes thermostatiques sont déclarées et doivent être vérifiées sur site. Vérifier le passage de 1 mm et la plage de mesure.",
-        9,
-    )
-    if any(n["valve"]["preset"] == OV for n in p["nodes"]) or gv["preset"] == OV:
-        line(
-            "Oventrop 1658152 • plage de 1 à 6,5 tours. Kv maximal de calcul 1,96. Les préréglages sont arrondis au dixième de tour sur cette fiche. Contrôler le débit après réglage.",
-            9,
-        )
-    if p["prod_mode"] == PLATE:
-        line(
-            "Échangeur côté sanitaire • perte estimée = perte de référence × (débit total / débit de référence)². Vérifier le point de fonctionnement sur la courbe constructeur.",
-            9,
-        )
-    tab(
-        "Relevés de mise en service",
-        ["Circuit", "Débit mesuré (l/h)", "Δp mesurée (kPa)", "Retour (°C)", "Réglage final", "Date et visa"],
-        [[s["label"], "", "", "", "", ""] for s in d["settings"]],
-    )
-    story.append(PageBreak())
-    line("Hypothèses et données du projet", 16, True)
-    for title, headers, rows in groups[5:-2]:
-        if title == "Antennes non bouclées":
-            line(scope_text(p), 10, True, green)
+    line("Résultats établis selon les hypothèses saisies ; validation BE requise.", 9, True)
+    if "Synoptique hydraulique" in sections:
+        # Source unique pour l'affichage, le SVG téléchargeable et le rapport.
+        drawings = _map_drawing(hydraulic_svg(p, d), area, 422)
+        for idx, drawing in enumerate(drawings):
+            heading = "Synoptique hydraulique"
+            if len(drawings) > 1:
+                heading += "  /  " + (
+                    "Vue d’ensemble" if not idx else f"Agrandissement {idx} sur {len(drawings)-1}"
+                )
+            story.append(PageBreak())
+            line(heading, 16, True)
             line(
-                "Le volume final correspond au tube seul. Le cumul aller inclut la liaison entre la production et le piquage. Les températures aux points de puisage sont déclarées.",
+                "RÉSEAU • A = aller ECS au puisage (l/s)   /   R = retour BECS (l/h)   /   Ø intérieur et extérieur (mm)   /   Vitesses (m/s)   /   Étoile = chemin déterminant",
                 9,
             )
+            story.append(drawing)
+    if 'Justification de la HMT' in sections:
+        story.append(PageBreak())
+        detail, costs = pressure_breakdown(p, d)
+        line("Justification de la hauteur manométrique", 16, True)
+        line(
+            "La HMT résulte du chemin le plus pénalisant, vanne terminale incluse, auquel s’ajoutent les pertes communes. Les branches en parallèle ne s’additionnent pas. Conversion retenue : 1 mCE = 9,81 kPa.",
+            9.5,
+        )
+        if d["hmt"] is None:
+            line(
+                "HMT incomplète. Le chemin présenté est provisoire. Les données absentes ne sont pas assimilées à zéro.",
+                11,
+                True,
+                red,
+            )
+        else:
+            line(
+                f"Point de calcul    {fmt(d['total'],2)} l/h    /    {fmt(d['total']/1000,4)} m³/h    /    {fmt(d['hmt'],2)} mCE    /    {fmt(d['hmt']*G,3)} kPa",
+                12,
+                True,
+                red,
+            )
+        tab("Décomposition des pertes", ["Poste", "Donnée retenue", "Perte en kPa", "Hauteur en mCE"], costs)
+        tab(
+            "Chemin vers " + d["critical"],
+            ["Tronçon", "Débit l/h", "Aller ECS kPa", "Retour BECS kPa", "Total kPa", "Cumul kPa"],
+            detail,
+        )
+        line(
+            "Pour un organe caractérisé par un Kv, la perte en kPa vaut 100 × (Q / Kv)², avec Q en m³/h. Une vanne thermostatique est évaluée au seul point de fonctionnement déclaré.",
+            9,
+        )
+        line(
+            "Le cumul du réseau inclut les pertes linéaires, les majorations, les raccords et les accessoires localisés. Chaque tronçon est évalué à son débit propre.",
+            9,
+        )
+    groups = tables(p, d)
+    for title, headers, rows in groups:
+        if title not in sections or title == "Réglages de chantier":
+            continue
+        story.append(PageBreak())
+        if title == "Coudes et tés au débit de bouclage":
+            headers = headers[:-1]
+            rows = [r[:-1] for r in rows]
+        if title == "Entrées de calcul":
+            line("Les quantités saisies représentent le total desservi par chaque tronçon, sans cumul supplémentaire.", 9)
         tab(title, headers, rows)
-    from reportlab.platypus import CondPageBreak
-
-    story.append(CondPageBreak(390))
-    line("Méthode et domaine de validité", 16, True, green)
-    for t in NOTES:
-        line(t, 9.5, gap=7)
-    line(
-        "Pour la traçabilité, conserver avec cette note le fichier JSON de même empreinte, les courbes et les notices jointes au dossier d’étude.",
-        9,
-        True,
-    )
+    if 'Réglages de chantier' in sections:
+        story.append(PageBreak())
+        line("Fiche de réglage chantier", 16, True)
+        line(
+            p["title"] + "   /   " + p["number"] + "   /   Ind. " + p["index"] + "   /   " + p["day"],
+            10,
+            True,
+            green,
+        )
+        if d["issues"] or d["limits"]:
+            line("DOCUMENT PROVISOIRE • Lever les écarts et réserves avant tout réglage.", 11, True, red)
+        line(
+            "Une seule vanne sur le retour de la boucle, comptée une fois au débit de circulation sans puisage."
+            if single_return(p) else "Débit de circulation sans puisage. La première ligne concerne uniquement le retour commun. Les autres lignes concernent les retours des boucles terminales. La Δp minimale de projet dépend de la méthode de contrôle ; elle ne remplace ni la notice de la vanne ni la plage de l’appareil de mesure.",
+            9,
+        )
+        title, headers, rows = groups[-1]
+        tab(title, headers, rows)
+        gv = valve() if single_return(p) else p["general_valve"]
+        if gv["kind"] == STAT:
+            line(
+                "Vanne du retour général • "
+                + valve_label(gv)
+                + "   /   Kvs "
+                + fmt(gv["kv"], 3)
+                + "   /   Seuil 1 mm en tours "
+                + fmt(gv["passage"] or None, 3)
+                + "   /   "
+                + valve_source(gv),
+                9,
+            )
+        line(
+            "Les tours sont interpolés sur la courbe de chaque vanne statique. Un tiret indique un réglage indisponible. Les consignes thermostatiques sont déclarées.",
+            9,
+        )
+        if any(n["valve"]["preset"] == OV for n in p["nodes"]) or gv["preset"] == OV:
+            line(
+                "Oventrop 1658152 • plage de 1 à 6,5 tours. Kv maximal de calcul 1,96. Les préréglages sont arrondis au dixième de tour sur cette fiche.",
+                9,
+            )
+        if p["prod_mode"] == PLATE:
+            line(
+                "Échangeur côté sanitaire • perte estimée = perte de référence × (débit total / débit de référence)².",
+                9,
+            )
+        tab(
+            "Relevés de mise en service",
+            ["Circuit", "Débit mesuré (l/h)", "Δp mesurée (kPa)", "Retour (°C)", "Réglage final", "Date et visa"],
+            [[s["label"], "", "", "", "", ""] for s in d["settings"]],
+        )
+    if 'Méthode et domaine de validité' in sections:
+        story.append(PageBreak())
+        line("Méthode et domaine de validité", 16, True, green)
+        for t in NOTES:
+            line(t, 9.5, gap=7)
+        line(
+            "Pour la traçabilité, conserver avec cette note le fichier JSON de même empreinte, les courbes et les notices jointes au dossier d’étude.",
+            9,
+            True,
+        )
     pdf.build(story, onFirstPage=frame, onLaterPages=frame)
     return out.getvalue()
 
@@ -3272,7 +3271,7 @@ def map_command(study, event):
                     new["valve"], n["valve"] = n["valve"], valve()
                     new["q"], n["q"] = n["q"], 0.0
                     if event.get("move") is True:
-                        new["fixtures"], n["fixtures"] = n["fixtures"], new["fixtures"]
+                        new["fixtures"] = deepcopy(n["fixtures"])
                         new["ends"], n["ends"] = n["ends"], []
                         new["draw"], new["min_a"] = n["draw"], n["min_a"]
             nodes.append(new)
@@ -3545,7 +3544,7 @@ export default function({data,parentElement,setTriggerValue}) {
        }
        const details=document.createElement('details'), summary=document.createElement('summary');
        details.className='wide';
-       summary.textContent='Appareils de ce tronçon'+(edit?' ('+n.count+')':' • à renseigner si puisage automatique');
+       summary.textContent='Total des appareils desservis (aval compris)'+(edit?' ('+n.count+')':' • à renseigner si puisage automatique');
        details.append(summary);
        const grid=document.createElement('div');grid.className='appliances';details.append(grid);
        fields.append(details);
@@ -3593,7 +3592,7 @@ export default function({data,parentElement,setTriggerValue}) {
        }
        put('skip_margin','Exclure la majoration de '+data.margin+' % sur ce tube',tube.skip_margin,'checkbox');
      }
-     if(end)field('move','Transférer aussi les appareils et antennes en bout de ligne avec les données de puisage',true,'checkbox');
+     if(end)field('move','Reprendre le total des appareils et transférer les antennes en bout de ligne avec les données de puisage',true,'checkbox');
    }
    submit.textContent=del?"Confirmer la suppression":edit?"Appliquer":"Créer le tronçon";
    submit.className=del?'danger':'';
@@ -4555,13 +4554,14 @@ def main():
                     st.caption(f"Document provisoire · {len(d['issues'])} écart(s) et {len(d['limits'])} réserve(s).")
                 edition_quick=st.radio("Format du rapport",["Rapport détaillé","Fiche de synthèse"],key=k("quick_edition"))
                 detailed=edition_quick=="Rapport détaillé"
-                qt=(d["reference"],detailed,VERSION)
+                sections = pdf_section_choices(st, k("quick_sections"), detailed)
+                qt=(d["reference"],detailed,VERSION,sections)
                 if state.get("guide_pdf",(None,))[0]!=qt:
                     state.pop("guide_pdf",None)
                 if st.button("Générer le rapport",type="primary",icon=":material/picture_as_pdf:",width="stretch",key=k("quick_pdf")):
                     try:
                         with st.spinner("Préparation du PDF…"):
-                            state.guide_pdf=(qt,pdf_export(p,d,detailed))
+                            state.guide_pdf=(qt,pdf_export(p,d,detailed,sections))
                     except Exception as exc:
                         st.error("Édition impossible. "+str(exc))
                 if "guide_pdf" in state:
@@ -4823,7 +4823,7 @@ def main():
             "Prolonger",
             key=k("child"),
             disabled=len(nodes) >= 300,
-            help="Reprend les longueurs. En bout de boucle, déplace les appareils, les antennes, la vanne et le débit à la nouvelle extrémité. Pour personnaliser, utiliser le dessin.",
+            help="Reprend les longueurs. En bout de boucle, reprend le total des appareils et déplace les antennes, la vanne et le débit à la nouvelle extrémité. Pour personnaliser, utiliser le dessin.",
         ):
             add_section("extend")
         if btn2.button(
@@ -4995,7 +4995,7 @@ def main():
                     )
         with st.expander("Puisage et appareils", expanded=not d):
             st.caption(
-                "Débit de projet de toute la section, hors circulation. Pour ≤ 5 appareils, saisir le diamètre minimal lu dans l’abaque ou un débit justifié. Les quantités sont locales."
+                "Débit de projet de toute la section, hors circulation. Pour ≤ 5 appareils, saisir le diamètre minimal lu dans l’abaque ou un débit justifié. Saisir le total des appareils alimentés par ce tronçon, aval compris. Aucun cumul automatique."
             )
             c1, c2, c3 = st.columns(3)
             with c1:
@@ -5014,7 +5014,7 @@ def main():
                 with cols[j % 4]:
                     field(n["fixtures"], name, name, i + "app")
             st.caption(
-                f"Appareils locaux : {sum(n['fixtures'].values())}. Pour les petits groupes, voir les coefficients d’usage et l’abaque du guide p. 47."
+                f"Appareils desservis : {sum(n['fixtures'].values())}. Pour les petits groupes, voir les coefficients d’usage et l’abaque du guide p. 47."
             )
         v = n["valve"]
         if parented:
@@ -5201,7 +5201,7 @@ def main():
             "Une **antenne** est le tube d’eau chaude qui part de la boucle et va jusqu’à un ou plusieurs appareils **sans tuyau de retour**. Sa saisie permet de vérifier la longueur, le volume d’eau et la température prévue au robinet."
         )
         st.caption(
-            "Le débit de recirculation ne traverse pas ces tubes. Pour le dimensionnement au puisage, compte les appareils une seule fois dans « Tronçons » puis « Puisage et appareils »."
+            "Le débit de recirculation ne traverse pas ces tubes. Pour le dimensionnement au puisage, renseigne le total desservi par chaque tronçon dans « Tronçons » puis « Puisage et appareils »."
         )
         field(
             p,
@@ -5435,7 +5435,7 @@ def main():
             if d["issues"] or d["limits"]:
                 st.warning(
                     verdict(d)
-                    + " • Les écarts et réserves figurent dans les deux éditions. Vérifie-les avant diffusion."
+                    + " • Les écarts et réserves restent consultables dans le logiciel."
                 )
             edition = st.radio(
                 "Contenu du document",
@@ -5445,17 +5445,18 @@ def main():
             )
             full = edition == "Rapport détaillé"
             st.caption(
-                "Synthèse, contrôles, synoptique du site avec les diamètres, débits et vitesses, justification de la HMT, calculs par tronçon, isolation, raccords, accessoires, équilibrage, antennes et méthode."
+                "Synthèse, synoptique du site avec les diamètres, débits et vitesses, justification de la HMT, calculs par tronçon, isolation, raccords, accessoires, équilibrage, antennes et méthode."
                 if full
-                else "Résultats clés, hypothèses générales et liste des remarques."
+                else "Résultats clés et hypothèses générales."
             )
-            signature = (d["reference"], full, VERSION)
+            sections = pdf_section_choices(st, k("report_sections"), full)
+            signature = (d["reference"], full, VERSION, sections)
             if state.get("current_report", (None,))[0] != signature:
                 state.pop("current_report", None)
             if st.button("Générer le PDF", key=k("generate"), type="primary"):
                 try:
                     with st.spinner("Préparation du rapport…"):
-                        state.current_report = (signature, pdf_export(p, d, full))
+                        state.current_report = (signature, pdf_export(p, d, full, sections))
                 except ImportError:
                     st.error("Ajouter reportlab au fichier requirements.txt pour créer le PDF.")
                 except Exception as exc:
