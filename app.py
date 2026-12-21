@@ -17,7 +17,7 @@ import uuid
 from copy import deepcopy
 from datetime import date
 
-VERSION = "2.8.4"
+VERSION = "2.8.5"
 AUTO = "Auto"
 FREE = "Cotes manuelles"
 UNSET = "À sélectionner"
@@ -4154,13 +4154,17 @@ def main():
         key = k(scope + "-model") + ("-guide" if quick else "")
 
         def update_valve():
-            selected = state[key]
+            selected = state.get(key)
+            if selected not in options:
+                selected = MISSING
+                state[key] = selected
             if selected == current:
                 return
             # Rétablir uniquement les données de la même référence.
             store = state.setdefault("valve_choices", {})
             store[(prefix, scope, current)] = deepcopy(v)
-            replacement = deepcopy(store.get((prefix, scope, selected), valve(selected)))
+            saved = store.get((prefix, scope, selected))
+            replacement = deepcopy(saved) if saved is not None else valve(selected)
             for attr in measurement_fields():
                 replacement[attr] = v[attr]
             v.clear()
